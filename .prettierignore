@@ -1,0 +1,5 @@
+src/generated
+.next
+package-lock.json
+*.md
+.claude

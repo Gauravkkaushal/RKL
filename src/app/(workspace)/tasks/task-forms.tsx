@@ -1,0 +1,67 @@
+"use client";
+import { useRouter } from "next/navigation";
+import { Dialog, useAction } from "@/components/dialog";
+import { Field, Form, SelectField, Submit } from "@/components/form";
+import { useToast } from "@/components/toast";
+import type { TaskStatus } from "@/generated/prisma/enums";
+import { TASK_STATUSES } from "@/lib/format";
+import { taskSchema } from "@/lib/schemas";
+
+type Person = { id: string; name: string };
+type Task = { id: string; title: string; assigneeId: string | null };
+
+/** Adds a task, or edits the one given. */
+export function TaskDialog({ people, task }: { people: Person[]; task?: Task }) {
+  const router = useRouter();
+  const toast = useToast();
+  return (
+    <Dialog
+      label={task ? "Edit" : "Add task"}
+      title={task ? "Edit task" : "Add a task"}
+      className={task ? "btn-link" : undefined}
+    >
+      {(close) => (
+        <Form
+          schema={taskSchema}
+          method={task ? "PATCH" : "POST"}
+          path={task ? `/api/tasks/${task.id}` : "/api/tasks"}
+          onDone={() => {
+            close();
+            toast(task ? "Task updated" : "Task added");
+            router.refresh();
+          }}
+        >
+          <Field name="title" label="Task" defaultValue={task?.title} />
+          <SelectField name="assigneeId" label="Assigned to" defaultValue={task?.assigneeId ?? ""}>
+            <option value="">Nobody</option>
+            {people.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </SelectField>
+          <Submit>{task ? "Save changes" : "Add task"}</Submit>
+        </Form>
+      )}
+    </Dialog>
+  );
+}
+
+export function TaskStatusSelect({ id, title, status }: { id: string; title: string; status: TaskStatus }) {
+  const { run, pending } = useAction();
+  return (
+    <select
+      className="h-8 rounded-lg max-md:h-11 border border-[#8f8f8f] bg-surface px-2"
+      aria-label={`Status of ${title}`}
+      value={status}
+      disabled={pending}
+      onChange={(e) => run("PATCH", `/api/tasks/${id}`, { status: e.target.value }, "Status updated")}
+    >
+      {Object.entries(TASK_STATUSES).map(([value, label]) => (
+        <option key={value} value={value}>
+          {label}
+        </option>
+      ))}
+    </select>
+  );
+}

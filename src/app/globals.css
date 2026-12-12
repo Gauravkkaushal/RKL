@@ -1,0 +1,154 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-instrument), system-ui, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --color-page: #fafafa;
+  --color-surface: #ffffff;
+  --color-sunken: #f3f3f3;
+  --color-ink: #171717;
+  --color-ink-2: #525252;
+  --color-ink-3: #6b6b6b;
+  --color-line: #e7e7e7;
+  /* Yellow means one thing: a seat someone is sitting in. */
+  --color-seat: #f8c51c;
+  --color-good: #146c43;
+  --color-good-soft: #e8f3ed;
+  --color-danger: #b3261e;
+  --color-danger-soft: #fbeceb;
+  --color-warn: #7d5200;
+  --color-warn-soft: #fbf1dc;
+  --default-transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  body {
+    @apply bg-page font-sans text-sm text-ink antialiased;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-medium;
+  }
+  button,
+  summary,
+  select {
+    @apply cursor-pointer;
+  }
+  button:disabled {
+    @apply cursor-not-allowed;
+  }
+  input[type="checkbox"] {
+    @apply accent-ink;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-ink;
+  }
+  dialog::backdrop {
+    @apply bg-ink/40;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    dialog[open] {
+      @apply transition-[opacity,translate] duration-200 starting:translate-y-2 starting:opacity-0;
+    }
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex h-10 max-md:h-11 items-center justify-center gap-2 rounded-lg px-4 font-medium whitespace-nowrap transition-[background-color,scale] active:scale-[0.98] disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply bg-ink text-white hover:bg-[#333333];
+  }
+  .btn-secondary {
+    @apply border border-line bg-surface hover:bg-sunken;
+  }
+  .btn-danger {
+    @apply bg-danger text-white hover:bg-[#93201a];
+  }
+  .btn-danger-quiet {
+    @apply border border-line bg-surface text-danger hover:bg-danger-soft;
+  }
+  .btn-link,
+  .btn-link-danger {
+    @apply max-md:inline-flex max-md:min-h-11 max-md:items-center;
+  }
+  .btn-link {
+    @apply font-medium underline decoration-ink/25 underline-offset-4 hover:decoration-ink disabled:opacity-50;
+  }
+  .btn-link-danger {
+    @apply font-medium text-danger underline decoration-danger/25 underline-offset-4 hover:decoration-danger disabled:opacity-50;
+  }
+  .input {
+    @apply h-10 w-full max-md:h-11 rounded-lg border border-[#8f8f8f] bg-surface px-3 aria-invalid:border-danger;
+  }
+  .card {
+    @apply rounded-xl border border-line bg-surface;
+  }
+  .table {
+    @apply w-full text-left;
+  }
+  .table th {
+    @apply h-10 px-5 text-[13px] font-normal whitespace-nowrap text-ink-3;
+  }
+  .table td {
+    @apply border-t border-line px-5 py-3 align-middle;
+  }
+  /* On a phone each row becomes a card: the first cell is its title, the rest are labelled facts. */
+  @media (width < 48rem) {
+    .table thead {
+      @apply sr-only;
+    }
+    .table tr {
+      @apply grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line p-5;
+    }
+    .table tbody tr:first-child {
+      @apply border-t-0;
+    }
+    .table td {
+      @apply border-0 p-0 wrap-anywhere whitespace-normal;
+    }
+    .table td:first-child,
+    .table td:not([data-label]),
+    .table td.id {
+      @apply col-span-full;
+    }
+    .table td:first-child {
+      @apply font-medium;
+    }
+    .table td:first-child .text-ink-3 {
+      @apply font-normal;
+    }
+    .table td:not(:first-child)[data-label]::before {
+      @apply mb-1 block font-sans text-[13px] text-ink-3;
+      content: attr(data-label);
+    }
+  }
+  .num {
+    @apply tabular-nums;
+  }
+  .id {
+    @apply font-mono text-xs text-ink-2;
+  }
+
+  /* A chair seen from the front: round back, square feet. */
+  .seat {
+    @apply inline-grid size-10 shrink-0 place-items-center rounded-t-[14px] rounded-b-[5px] bg-seat text-xs font-medium text-ink;
+  }
+  .seat-sm {
+    @apply size-8 rounded-t-[11px] rounded-b-[4px] text-[11px];
+  }
+  .seats-lg {
+    @apply max-w-105;
+  }
+  .seats-lg .seat {
+    @apply size-12 rounded-t-[17px] rounded-b-[6px] text-sm sm:size-18 sm:rounded-t-[26px] sm:rounded-b-[9px] sm:text-base;
+  }
+  .seat-held {
+    @apply border border-dashed border-seat bg-transparent text-seat;
+  }
+  .seat-open {
+    @apply border border-white/25 bg-transparent text-white/70;
+  }
+}

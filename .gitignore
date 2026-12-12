@@ -1,0 +1,36 @@
+node_modules
+.next
+.env*
+!.env.example
+src/generated
+next-env.d.ts
+*.tsbuildinfo
+.vercel
+
+# Local tooling output
+coverage/
+.turbo/
+*.log
+.DS_Store
+Thumbs.db
+
+# Local agent instructions and settings
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+GEMINI.md
+.agents/
+.agent/
+.codex/
+.claude
+.cursor/
+.cursorrules
+.windsurf/
+.windsurfrules
+.aider*
+.cline/
+.clinerules
+/.github/copilot-instructions.md
+/.github/instructions/
+/.github/agents/
+/.github/prompts/
