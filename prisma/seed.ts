@@ -1,15 +1,12 @@
 import "dotenv/config";
 import type { Role } from "../src/generated/prisma/enums";
+import { registerSchema } from "../src/lib/schemas";
 import { hashPassword } from "../src/server/crypto";
-import { db } from "../src/server/db";
+import { db, lockUser } from "../src/server/db";
 import { applyPlan } from "../src/server/services/subscriptions";
 
 // Safe to run repeatedly: plans and users are upserted, and an organization is only created once.
 // This script is the only way to create a Master Admin.
-
-const password = process.env.SEED_PASSWORD || "Demo@12345";
-const masterEmail = process.env.MASTER_ADMIN_EMAIL || "master@tenantly.example.com";
-const masterPassword = process.env.MASTER_ADMIN_PASSWORD || password;
 
 const plans = [
   {
@@ -72,29 +69,51 @@ const organizations: {
 ];
 
 async function main() {
-  const passwordHash = await hashPassword(password);
-  const upsertUser = (email: string, name: string) =>
-    db.user.upsert({ where: { email }, update: {}, create: { email, name, passwordHash } });
+  const email = process.env.MASTER_ADMIN_EMAIL?.trim();
+  const password = process.env.MASTER_ADMIN_PASSWORD;
+  const master =
+    email || password ? registerSchema.pick({ email: true, password: true }).safeParse({ email, password }) : null;
+  if (master && !master.success)
+    throw new Error("Set both MASTER_ADMIN_EMAIL and a valid MASTER_ADMIN_PASSWORD to seed a Master Admin.");
+  const demo =
+    process.env.SEED_DEMO_DATA === "true" ? registerSchema.shape.password.safeParse(process.env.SEED_PASSWORD) : null;
+  if (demo && !demo.success) throw new Error("Set a valid SEED_PASSWORD when SEED_DEMO_DATA is true.");
+  if (master && demo && organizations.some(({ people }) => people.some(([, , email]) => email === master.data.email)))
+    throw new Error("Use a different email for the Master Admin and the demo accounts.");
 
   for (const plan of plans) await db.plan.upsert({ where: { name: plan.name }, update: {}, create: plan });
-  await db.user.upsert({
-    where: { email: masterEmail },
-    update: {},
-    create: {
-      email: masterEmail,
-      name: "Master Admin",
-      passwordHash: await hashPassword(masterPassword),
-      isPlatformAdmin: true,
-    },
-  });
+  if (master) {
+    const { email, password } = master.data;
+    const admin = await db.user.upsert({
+      where: { email },
+      update: {},
+      create: { email, name: "Master Admin", passwordHash: await hashPassword(password), isPlatformAdmin: true },
+    });
+    if (!admin.isPlatformAdmin) throw new Error("MASTER_ADMIN_EMAIL belongs to an existing non-admin account.");
+  }
 
+  if (demo) await seedDemo(demo.data);
+  console.log("Seeding complete.");
+}
+
+async function seedDemo(password: string) {
+  const passwordHash = await hashPassword(password);
   for (const { name, industry, plan: planName, people, tasks } of organizations) {
     if (await db.organization.findFirst({ where: { name } })) continue;
     const plan = await db.plan.findUniqueOrThrow({ where: { name: planName } });
-    const members: { role: Role; user: { id: string; name: string } }[] = [];
-    for (const [role, personName, email] of people) members.push({ role, user: await upsertUser(email, personName) });
-
     await db.$transaction(async (tx) => {
+      const members: { role: Role; user: { id: string; name: string } }[] = [];
+      for (const [role, personName, email] of people) {
+        const user = await tx.user.upsert({
+          where: { email },
+          update: {},
+          create: { email, name: personName, passwordHash },
+        });
+        await lockUser(tx, user.id);
+        if (user.isPlatformAdmin || (await tx.membership.count({ where: { userId: user.id } })))
+          throw new Error(`Demo email ${email} belongs to an account already in use.`);
+        members.push({ role, user });
+      }
       const { id: organizationId } = await tx.organization.create({ data: { name, industry } });
       await tx.membership.createMany({
         data: members.map((m) => ({ organizationId, userId: m.user.id, role: m.role })),
@@ -118,7 +137,6 @@ async function main() {
       });
     });
   }
-  console.log("Seeded. See the README for the demo accounts.");
 }
 
 main().finally(() => db.$disconnect());

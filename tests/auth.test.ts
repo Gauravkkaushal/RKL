@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { db } from "@/server/db";
 import { randomBytes, scryptSync } from "node:crypto";
 import { PASSWORD, addMember, call, outbox, registerOrg } from "./helpers";
@@ -170,6 +170,28 @@ describe("password reset", () => {
     await request("admin@a.test");
     expect((await reset(first)).status).toBe(400);
     expect((await reset(mailedToken())).status).toBe(200);
+  });
+
+  test("overlapping requests leave one valid reset record", async () => {
+    const { email } = await registerOrg("a");
+    const replies = await Promise.all([request(email), request(email)]);
+    expect(replies.map(({ status }) => status)).toEqual([200, 200]);
+    expect(await db.passwordResetToken.count({ where: { user: { email } } })).toBe(1);
+  });
+
+  test("password reset requires mail configuration for every address", async () => {
+    const { email } = await registerOrg("a");
+    vi.stubEnv("SMTP_URL", "");
+    try {
+      const real = await request(email);
+      const unknown = await request("ghost@a.test");
+      expect(real.status).toBe(503);
+      expect([unknown.status, unknown.body]).toEqual([real.status, real.body]);
+      expect(outbox).toHaveLength(0);
+      expect(await db.passwordResetToken.count()).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test("an expired link is refused", async () => {

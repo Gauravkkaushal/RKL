@@ -12,11 +12,10 @@ A multi-tenant SaaS platform. Organizations register, manage their own team and 
 
 ## Demo accounts
 
-`npm run db:seed` creates two organizations and these accounts. Every password is `Demo@12345`, unless `SEED_PASSWORD` was set. `MASTER_ADMIN_EMAIL` and `MASTER_ADMIN_PASSWORD` change the Master Admin's.
+`npm run db:seed` creates the default plans. For the local demo organizations and accounts below, set `SEED_DEMO_DATA=true` and a `SEED_PASSWORD` in `.env` before running it. To create a Master Admin, set both `MASTER_ADMIN_EMAIL` and `MASTER_ADMIN_PASSWORD`. The seed preserves passwords on repeat runs.
 
 | Role | Organization | Email |
 |---|---|---|
-| Master Admin | none | `master@tenantly.example.com` |
 | Organization Admin | Acme Studio (Pro) | `admin@acme.example.com` |
 | Manager | Acme Studio | `manager@acme.example.com` |
 | Team Member | Acme Studio | `member@acme.example.com` |
@@ -32,7 +31,7 @@ npm install
 cp .env.example .env         # then add your Razorpay test keys
 docker compose up -d         # PostgreSQL, plus a mail catcher at http://localhost:8025
 npm run db:deploy            # apply migrations
-npm run db:seed              # plans and demo accounts
+npm run db:seed              # default plans and any explicitly configured accounts
 npm run dev                  # http://localhost:3000
 ```
 
@@ -48,7 +47,7 @@ Everything except checkout works without Razorpay keys.
 | `npm run lint` / `format` | Check, or fix, code style and layer rules |
 | `npm run db:migrate` | Create a migration after editing the schema |
 | `npm run db:deploy` | Apply migrations |
-| `npm run db:seed` | Add plans and demo data; safe to run again |
+| `npm run db:seed` | Add default plans, configured Master Admin and opt-in demo data |
 
 ### Razorpay Test Mode
 
@@ -104,15 +103,15 @@ The Master Admin flag is a database column that no API writes. Only the seed scr
 1. The server creates the Razorpay order, priced from its own plan row.
 2. The browser opens Razorpay Checkout with that order.
 3. The server checks the signature (HMAC-SHA256, constant-time), then asks Razorpay's API for the payment and compares its status, amount and currency with the order.
-4. One database transaction marks the payment paid and activates the plan.
+4. One database transaction records the payment and applies the plan if the change is eligible. Paid changes that need attention stay available in Billing with an action to apply the plan.
 
-The webhook reaches the same step 4, so a plan activates even if the customer closes the tab. A lock on the organization and a "paid already?" check make repeats harmless, and each webhook event id is stored once.
+The webhook reaches the same step 4, so closing the tab doesn't interrupt settlement. An organization lock and a paid-status check make settlement idempotent, and duplicate webhook bodies are tracked by their signed contents.
 
 ## Business rules
 
 **Plan changes.** Moving to a higher tier, or from a free or expired plan, starts immediately at full price; unused time is not refunded. Downgrades, renewals and cycle switches start when the current period ends. Paid time already queued is moved back, never lost. There is no automatic renewal: each period is a one-time payment.
 
-**Seats.** Active members plus pending invitations count. Deactivating a member frees a seat. A plan smaller than the current team can't be selected.
+**Seats.** Active members plus pending invitations count. Deactivating a member frees a seat. New seats must fit the current plan, scheduled changes and any checkout opened in the last 30 minutes. Closing the checkout releases its reservation. If an order is paid later and the new plan is too small, the payment is recorded and the plan change can be applied from Billing once the team fits.
 
 **Expired subscription.** The workspace becomes read-only. Billing, profile and removing members still work.
 
@@ -130,6 +129,7 @@ The webhook reaches the same step 4, so a plan activates even if the customer cl
 - Requests with fields the API doesn't expect are refused, so nobody can slip in a role, a price or an organization id.
 - A Content-Security-Policy with a fresh nonce for every page allows scripts from this app and Razorpay only.
 - Password hashes are excluded from every query by default. Errors never include stack traces.
+- Password reset requires SMTP. Local password-reset emails are available in Mailpit when using the example configuration.
 
 ## Why these libraries
 
@@ -148,16 +148,18 @@ Sessions and the Razorpay calls use Node.js built-ins. They are short, and keepi
 ## Decisions
 
 - **Sessions are rows in the database, not JWTs.** Removing or suspending someone takes effect on their next request. They last seven days from login and are not extended.
-- **Rate limits live in PostgreSQL,** so they hold across serverless instances without adding Redis.
+- **Rate limits live in PostgreSQL,** so they hold across serverless instances without adding Redis. Login limits apply by IP and by account. Expired counters are pruned during request traffic.
 - **An expired organization becomes read-only** instead of moving to Free, because its team may be larger than Free allows.
 - **No proration.** Each payment buys one full period.
 
 ## Deploy (Vercel + Neon)
 
 1. Import the repository in Vercel and add a Neon PostgreSQL database from its Storage tab. This sets `DATABASE_URL`.
-2. Add `APP_URL` (the deployment's https address), the three `RAZORPAY_*` variables, and optionally `SMTP_URL` and `MAIL_FROM`. The app won't start without `DATABASE_URL` and `APP_URL`.
+2. Add `APP_URL` (the deployment's https address) and the three `RAZORPAY_*` variables. Set `SMTP_URL` and `MAIL_FROM` to enable password reset and invitation delivery by email. The app won't start without `DATABASE_URL` and `APP_URL`.
 3. Deploy. The build applies migrations by itself.
-4. Seed once from your computer: `DATABASE_URL="<neon url>" SEED_PASSWORD="<a private password>" npm run db:seed`.
+4. Set `DATABASE_URL`, `MASTER_ADMIN_EMAIL` and `MASTER_ADMIN_PASSWORD` in your local environment, then run `npm run db:seed`. Keep demo seeding disabled on public deployments.
 5. Check it: `curl -I https://<your-app>/login` should show `content-security-policy`, and `curl https://<your-app>/api/organization` should return 401.
 
-Set your own `SEED_PASSWORD`: the default is public in this file, and the Master Admin can suspend organizations. Without SMTP, invitations still work through the link shown on screen, and reset links are written to the server log.
+Rotate any credentials created with an earlier demo default. Organization admins can share the invitation link shown in the app when SMTP is unconfigured.
+
+Public production deployments require an HTTPS `APP_URL`. On Vercel, rate limiting uses Vercel's forwarded client IP. For self-hosting, set `TRUSTED_CLIENT_IP_HEADER` only when your ingress replaces that header with a single verified client IP and clients cannot reach the app directly. Without a trusted IP, requests share the fallback IP limit.

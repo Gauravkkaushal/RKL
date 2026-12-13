@@ -1,9 +1,9 @@
 import "server-only";
+import { isIP } from "node:net";
 import { NextResponse, type NextRequest } from "next/server";
 import { z, ZodError } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import type { Permission } from "@/lib/permissions";
-import { pageSchema } from "@/lib/schemas";
 import { AppError } from "./errors";
 import { adminContext, orgContext, SESSION_COOKIE, sessionCookie, type AdminContext, type OrgContext } from "./session";
 
@@ -82,14 +82,6 @@ export const query = (req: NextRequest) => Object.fromEntries(req.nextUrl.search
 export const listJson = ({ items, total }: { items: unknown[]; total: number }, { page, pageSize }: Paging) =>
   NextResponse.json({ data: items, meta: { page, pageSize, total } });
 
-/** Pages a list that is already in memory. */
-// shortcut: reads every row first, push skip/take into the query when one organization has thousands
-export function pageOf(req: NextRequest, rows: unknown[]) {
-  const { page, pageSize } = pageSchema.parse(query(req));
-  const items = rows.slice((page - 1) * pageSize, page * pageSize);
-  return listJson({ items, total: rows.length }, { page, pageSize });
-}
-
 /** Sets the session cookie. */
 export function signedIn(token: string, redirectTo: string, status = 200) {
   const res = NextResponse.json({ data: { redirectTo } }, { status });
@@ -97,4 +89,9 @@ export function signedIn(token: string, redirectTo: string, status = 200) {
   return res;
 }
 
-export const clientIp = (req: NextRequest) => req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+/** Only use a single IP provided by a deployment's trusted ingress. */
+export function clientIp(req: NextRequest) {
+  const header = process.env.VERCEL === "1" ? "x-vercel-forwarded-for" : process.env.TRUSTED_CLIENT_IP_HEADER;
+  const address = header ? req.headers.get(header)?.trim() : undefined;
+  return address && isIP(address) ? address : "unknown";
+}

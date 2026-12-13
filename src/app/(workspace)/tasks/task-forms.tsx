@@ -5,15 +5,27 @@ import { Field, Form, SelectField, Submit } from "@/components/form";
 import { useToast } from "@/components/toast";
 import type { TaskStatus } from "@/generated/prisma/enums";
 import { TASK_STATUSES } from "@/lib/format";
-import { taskSchema } from "@/lib/schemas";
+import { taskSchema, taskUpdateSchema } from "@/lib/schemas";
 
 type Person = { id: string; name: string };
-type Task = { id: string; title: string; assigneeId: string | null };
+type Task = {
+  id: string;
+  title: string;
+  assigneeId: string | null;
+  assignee: { user: { name: string } } | null;
+};
+
+export function taskFormPayload(data: FormData, task?: Pick<Task, "assigneeId">) {
+  const fields = Object.fromEntries(data);
+  if (task && fields.assigneeId === (task.assigneeId ?? "")) delete fields.assigneeId;
+  return fields;
+}
 
 /** Adds a task, or edits the one given. */
 export function TaskDialog({ people, task }: { people: Person[]; task?: Task }) {
   const router = useRouter();
   const toast = useToast();
+  const inactiveAssignee = task?.assignee && !people.some((p) => p.id === task.assigneeId) ? task.assignee : null;
   return (
     <Dialog
       label={task ? "Edit" : "Add task"}
@@ -22,9 +34,10 @@ export function TaskDialog({ people, task }: { people: Person[]; task?: Task }) 
     >
       {(close) => (
         <Form
-          schema={taskSchema}
+          schema={task ? taskUpdateSchema : taskSchema}
           method={task ? "PATCH" : "POST"}
           path={task ? `/api/tasks/${task.id}` : "/api/tasks"}
+          prepare={(data) => taskFormPayload(data, task)}
           onDone={() => {
             close();
             toast(task ? "Task updated" : "Task added");
@@ -34,6 +47,9 @@ export function TaskDialog({ people, task }: { people: Person[]; task?: Task }) 
           <Field name="title" label="Task" defaultValue={task?.title} />
           <SelectField name="assigneeId" label="Assigned to" defaultValue={task?.assigneeId ?? ""}>
             <option value="">Nobody</option>
+            {inactiveAssignee && (
+              <option value={task?.assigneeId ?? ""}>{inactiveAssignee.user.name} (inactive)</option>
+            )}
             {people.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}

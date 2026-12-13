@@ -3,13 +3,16 @@ import type { z } from "zod";
 import type { acceptInviteSchema, loginSchema, registerSchema, resetPasswordSchema } from "@/lib/schemas";
 import { audit } from "../audit";
 import { hashPassword, needsRehash, newToken, sha256, verifyPassword } from "../crypto";
-import { db, lockOrg } from "../db";
+import { db, lockOrg, lockUser } from "../db";
 import { AppError, conflict, forbidden } from "../errors";
 import { appUrl, sendMail } from "../mail";
 import { createSession } from "../session";
 import { assertSeatAvailable, startOnFreePlan } from "./subscriptions";
 
 const RESET_MINUTES = 15;
+const invalidCredentials = () => new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+const invalidReset = () => new AppError(400, "INVALID_TOKEN", "This reset link is invalid or has expired.");
+const invalidInvite = () => new AppError(400, "INVALID_TOKEN", "This invitation is invalid or has expired.");
 
 /** Creates the organization and its first admin. Returns the new session token. */
 export async function register(input: z.output<typeof registerSchema>) {
@@ -18,7 +21,7 @@ export async function register(input: z.output<typeof registerSchema>) {
   const passwordHash = await hashPassword(password);
 
   // All or nothing: an organization never exists without its admin, or the reverse.
-  const userId = await db.$transaction(async (tx) => {
+  return db.$transaction(async (tx) => {
     const organization = await tx.organization.create({ data: { name: organizationName, ...details } });
     const user = await tx.user.create({ data: { email, name, passwordHash } });
     await tx.membership.create({ data: { organizationId: organization.id, userId: user.id, role: "ORG_ADMIN" } });
@@ -29,25 +32,37 @@ export async function register(input: z.output<typeof registerSchema>) {
       action: "organization.registered",
       message: `${name} registered ${organizationName}`,
     });
-    return user.id;
+    return createSession(tx, user.id);
   });
-  return createSession(userId);
 }
 
 /** Checks the password. @throws 401 with the same message for a wrong password and an unknown email. */
 export async function login({ email, password }: z.output<typeof loginSchema>) {
   const user = await db.user.findUnique({
     where: { email },
-    omit: { passwordHash: false },
-    include: { memberships: { where: { status: "ACTIVE" } } },
+    select: { id: true, passwordHash: true },
   });
-  if (!(await verifyPassword(password, user?.passwordHash)) || !user)
-    throw new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
-  if (user.status !== "ACTIVE" || (!user.isPlatformAdmin && user.memberships.length === 0))
-    throw forbidden("Your account is not active. Contact your organization's admin.", "ACCOUNT_INACTIVE");
-  if (needsRehash(user.passwordHash))
-    await db.user.update({ where: { id: user.id }, data: { passwordHash: await hashPassword(password) } });
-  return { token: await createSession(user.id), redirectTo: user.isPlatformAdmin ? "/admin" : "/dashboard" };
+  if (!(await verifyPassword(password, user?.passwordHash)) || !user) throw invalidCredentials();
+  const rehash = needsRehash(user.passwordHash) ? await hashPassword(password) : null;
+
+  return db.$transaction(async (tx) => {
+    await lockUser(tx, user.id);
+    const current = await tx.user.findUnique({
+      where: { id: user.id },
+      omit: { passwordHash: false },
+      include: { memberships: { where: { status: "ACTIVE" }, take: 1 } },
+    });
+    if (
+      !current ||
+      (current.passwordHash !== user.passwordHash && !(await verifyPassword(password, current.passwordHash)))
+    )
+      throw invalidCredentials();
+    if (current.status !== "ACTIVE" || (!current.isPlatformAdmin && !current.memberships.length))
+      throw forbidden("Your account is not active. Contact your organization's admin.", "ACCOUNT_INACTIVE");
+    if (rehash && current.passwordHash === user.passwordHash)
+      await tx.user.update({ where: { id: user.id }, data: { passwordHash: rehash } });
+    return { token: await createSession(tx, user.id), redirectTo: current.isPlatformAdmin ? "/admin" : "/dashboard" };
+  });
 }
 
 /** Ends the session on the server. */
@@ -55,15 +70,19 @@ export const logout = (token: string) => db.session.deleteMany({ where: { tokenH
 
 /** Emails a single-use link and cancels earlier ones. Says nothing about whether the email exists. */
 export async function forgotPassword(email: string) {
-  const user = await db.user.findUnique({ where: { email, status: "ACTIVE" } });
+  const user = await db.user.findUnique({ where: { email, status: "ACTIVE" }, select: { id: true } });
   if (!user) return;
   const { token, tokenHash } = newToken();
-  await db.$transaction([
-    db.passwordResetToken.deleteMany({ where: { userId: user.id } }),
-    db.passwordResetToken.create({
+  const issued = await db.$transaction(async (tx) => {
+    await lockUser(tx, user.id);
+    if (!(await tx.user.count({ where: { id: user.id, status: "ACTIVE" } }))) return false;
+    await tx.passwordResetToken.deleteMany({ where: { userId: user.id } });
+    await tx.passwordResetToken.create({
       data: { tokenHash, userId: user.id, expiresAt: new Date(Date.now() + RESET_MINUTES * 60_000) },
-    }),
-  ]);
+    });
+    return true;
+  });
+  if (!issued) return;
   sendMail(
     email,
     "Reset your password",
@@ -76,10 +95,15 @@ export async function resetPassword({ token, password }: z.output<typeof resetPa
   const passwordHash = await hashPassword(password);
   await db.$transaction(async (tx) => {
     const tokenHash = sha256(token);
-    const row = await tx.passwordResetToken.findUnique({ where: { tokenHash } });
-    // The delete claims the token, so two concurrent requests cannot both use it.
-    const { count } = await tx.passwordResetToken.deleteMany({ where: { tokenHash, expiresAt: { gt: new Date() } } });
-    if (!row || !count) throw new AppError(400, "INVALID_TOKEN", "This reset link is invalid or has expired.");
+    const row = await tx.passwordResetToken.findUnique({ where: { tokenHash }, select: { userId: true } });
+    if (!row) throw invalidReset();
+    await lockUser(tx, row.userId);
+    const valid = await tx.passwordResetToken.findUnique({
+      where: { tokenHash, expiresAt: { gt: new Date() }, user: { status: "ACTIVE" } },
+      select: { userId: true },
+    });
+    if (!valid) throw invalidReset();
+    await tx.passwordResetToken.deleteMany({ where: { userId: row.userId } });
     await tx.user.update({ where: { id: row.userId }, data: { passwordHash } });
     await tx.session.deleteMany({ where: { userId: row.userId } });
   });
@@ -99,20 +123,31 @@ export async function findInvitation(token: string) {
 /** Turns an invitation into a membership. Returns the new session token. */
 export async function acceptInvite({ token, password }: z.output<typeof acceptInviteSchema>) {
   const found = await findInvitation(token);
-  if (!found) throw new AppError(400, "INVALID_TOKEN", "This invitation is invalid or has expired.");
+  if (!found) throw invalidInvite();
   const { invite, account } = found;
   // The inviter can see the link, so an existing account must still prove its own password.
-  if (account && !(await verifyPassword(password, account.passwordHash)))
-    throw new AppError(401, "INVALID_CREDENTIALS", "You already have an account. Enter its current password.");
-  if (account && account.status !== "ACTIVE") throw forbidden("Your account is disabled.", "ACCOUNT_INACTIVE");
+  const currentPasswordRequired = () =>
+    new AppError(401, "INVALID_CREDENTIALS", "You already have an account. Enter its current password.");
+  if (account && !(await verifyPassword(password, account.passwordHash))) throw currentPasswordRequired();
   const passwordHash = await hashPassword(password);
 
-  const userId = await db.$transaction(async (tx) => {
+  return db.$transaction(async (tx) => {
     const { organizationId, email, name, role } = invite;
     await lockOrg(tx, organizationId);
-    const { count } = await tx.invitation.deleteMany({ where: { id: invite.id } });
-    if (!count) throw new AppError(400, "INVALID_TOKEN", "This invitation has already been used.");
-    const user = account ?? (await tx.user.create({ data: { email, name, passwordHash } }));
+    if (!(await tx.organization.count({ where: { id: organizationId, status: "ACTIVE" } }))) throw invalidInvite();
+
+    if (account) await lockUser(tx, account.id);
+    const current = account && (await tx.user.findUnique({ where: { id: account.id }, omit: { passwordHash: false } }));
+    if (
+      account &&
+      (!current ||
+        (current.passwordHash !== account.passwordHash && !(await verifyPassword(password, current.passwordHash))))
+    )
+      throw currentPasswordRequired();
+    if (current && current.status !== "ACTIVE") throw forbidden("Your account is disabled.", "ACCOUNT_INACTIVE");
+    const { count } = await tx.invitation.deleteMany({ where: { id: invite.id, expiresAt: { gt: new Date() } } });
+    if (!count) throw invalidInvite();
+    const user = current ?? (await tx.user.create({ data: { email, name, passwordHash } }));
     if (user.isPlatformAdmin || (await tx.membership.count({ where: { userId: user.id } })))
       throw conflict("This account already belongs to an organization.");
     // Deleting the invitation freed its seat, so this only fails if the plan shrank meanwhile.
@@ -124,7 +159,6 @@ export async function acceptInvite({ token, password }: z.output<typeof acceptIn
       action: "member.joined",
       message: `${user.name} joined the team`,
     });
-    return user.id;
+    return createSession(tx, user.id);
   });
-  return createSession(userId);
 }

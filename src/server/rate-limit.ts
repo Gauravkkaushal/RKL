@@ -1,5 +1,8 @@
+import { after } from "next/server";
 import { db } from "./db";
 import { AppError } from "./errors";
+
+let nextPruneAt = 0;
 
 export async function rateLimit(key: string, max: number, windowSeconds: number) {
   const [row] = await db.$queryRaw<{ count: number; retryAfter: number }[]>`
@@ -13,4 +16,12 @@ export async function rateLimit(key: string, max: number, windowSeconds: number)
     throw new AppError(429, "RATE_LIMITED", "Too many attempts. Wait a little and try again.", {
       "Retry-After": String(row.retryAfter),
     });
+
+  const now = Date.now();
+  if (now >= nextPruneAt) {
+    nextPruneAt = now + 60_000;
+    after(async () => {
+      await db.$executeRaw`DELETE FROM "RateLimit" WHERE "resetAt" <= now()`;
+    });
+  }
 }

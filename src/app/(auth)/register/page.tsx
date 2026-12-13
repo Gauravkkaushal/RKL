@@ -8,7 +8,7 @@ export default async function Register() {
   if (home) redirect(home);
   return (
     <>
-      <h1 className="mb-6 text-[28px] leading-9">Register your organization</h1>
+      <h1 className="mb-5 text-[27px] leading-tight font-semibold tracking-tight">Register your organization</h1>
       <RegisterForm />
       <p className="mt-6 text-ink-2">
         Already registered?{" "}

@@ -1,3 +1,4 @@
+import { BackButton } from "@/components/back-button";
 import { LogoutButton } from "@/components/shell";
 
 export default function Suspended() {
@@ -7,8 +8,11 @@ export default function Suspended() {
       <p className="mt-2 mb-6 text-ink-2">
         Nobody in it can use the workspace until the platform reactivates it. Your data is kept.
       </p>
-      <div className="mx-auto w-28">
-        <LogoutButton />
+      <div className="flex items-center justify-center gap-2">
+        <BackButton />
+        <div className="w-28">
+          <LogoutButton />
+        </div>
       </div>
     </main>
   );

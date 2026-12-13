@@ -72,7 +72,7 @@ export const verifySchema = z.strictObject({
   razorpay_payment_id: id,
   razorpay_signature: z.string().min(1).max(256),
 });
-export const cancelPaymentSchema = z.strictObject({ razorpay_order_id: id });
+export const paymentOrderSchema = z.strictObject({ razorpay_order_id: id });
 
 /** Prices are integers in the currency's smallest unit (paise). Razorpay's minimum is 100. */
 const price = z
@@ -117,6 +117,10 @@ export const memberFilterSchema = z.object({
 });
 export const userFilterSchema = z.object(listFilters);
 export const pageSchema = userFilterSchema.pick({ page: true, pageSize: true });
+export const pageWindow = ({ page, pageSize }: z.output<typeof pageSchema>) => ({
+  skip: (page - 1) * pageSize,
+  take: pageSize,
+});
 export const paymentFilterSchema = z.object({
   page: listFilters.page,
   pageSize: listFilters.pageSize,

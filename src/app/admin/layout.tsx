@@ -3,7 +3,7 @@ import { Shell, type NavItem } from "@/components/shell";
 import { adminPage } from "@/server/session";
 
 const NAV: NavItem[] = [
-  { href: "/admin", label: "Overview", icon: "dashboard" },
+  { href: "/admin", label: "Overview", icon: "dashboard", heading: "Platform" },
   { href: "/admin/organizations", label: "Organizations", icon: "organizations" },
   { href: "/admin/users", label: "Users", icon: "team" },
   { href: "/admin/plans", label: "Plans", icon: "plans" },

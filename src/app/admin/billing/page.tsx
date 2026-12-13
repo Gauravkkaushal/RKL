@@ -66,6 +66,7 @@ async function Payments(filter: Parameters<typeof listAllPayments>[0]) {
               <td>{p.currency}</td>
               <td>
                 <Badge status={p.status} />
+                {p.status === "PAID" && p.failureReason && <p className="mt-1 text-xs text-ink-3">{p.failureReason}</p>}
               </td>
               <td className="id">
                 {p.razorpayOrderId}

@@ -3,7 +3,7 @@ import type { z } from "zod";
 import type { OrgStatus, PaymentStatus, UserStatus } from "@/generated/prisma/enums";
 import type { planSchema } from "@/lib/schemas";
 import { audit } from "../audit";
-import { db, type Prisma } from "../db";
+import { db, lockUser, type Prisma } from "../db";
 import { conflict, notFound } from "../errors";
 import type { AdminContext } from "../session";
 import { inEffect } from "./subscriptions";
@@ -123,6 +123,7 @@ export async function listUsers({ q, ...paging }: Paging & { q?: string }) {
 /** Enables or disables a login. Disabling signs the user out. */
 export async function setUserStatus(ctx: AdminContext, id: string, status: UserStatus) {
   return db.$transaction(async (tx) => {
+    await lockUser(tx, id);
     const user = await tx.user.findUnique({ where: { id } });
     if (!user) throw notFound("User");
     if (user.isPlatformAdmin) throw conflict("A Master Admin account can't be disabled here.");
@@ -158,6 +159,27 @@ export async function createPlan(ctx: AdminContext, data: z.output<typeof planSc
 /** Edits a plan. New limits apply to its subscribers at once. */
 export async function updatePlan(ctx: AdminContext, id: string, data: z.output<typeof planSchema>) {
   return db.$transaction(async (tx) => {
+    const [previous] = await tx.$queryRaw<
+      { maxMembers: number }[]
+    >`SELECT "maxMembers" FROM "Plan" WHERE id = ${id} FOR UPDATE`;
+    if (!previous) throw notFound("Plan");
+    if (data.maxMembers < previous.maxMembers) {
+      const now = new Date().toISOString();
+      const [blocked] = await tx.$queryRaw<{ blocked: number }[]>`
+        SELECT 1 AS blocked FROM "Subscription" AS s
+        WHERE s."planId" = ${id} AND s.status = 'ACTIVE' AND s."startsAt" > (${now}::timestamptz AT TIME ZONE 'UTC')
+          AND ${data.maxMembers} < (
+            (SELECT count(*) FROM "Membership" AS m WHERE m."organizationId" = s."organizationId" AND m.status = 'ACTIVE')
+            + (SELECT count(*) FROM "Invitation" AS i WHERE i."organizationId" = s."organizationId"
+              AND i."expiresAt" > (${now}::timestamptz AT TIME ZONE 'UTC'))
+          )
+        LIMIT 1`;
+      if (blocked)
+        throw conflict(
+          "The new limit is below the seats in use by an organization scheduled to move to this plan.",
+          "PLAN_LIMIT_BLOCKED",
+        );
+    }
     const plan = await tx.plan.update({ where: { id }, data });
     await auditPlan(ctx, "updated", plan.name, tx);
     return plan;

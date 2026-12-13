@@ -1,74 +1,84 @@
 import Link from "next/link";
-import { ActivityList, Badge, Empty, Facts, PageHeader, SeatPlan, Section } from "@/components/ui";
+import { Icon } from "@/components/icons";
+import { ActivityList, Badge, Empty, Facts, PageHeader, SeatMeter, Section } from "@/components/ui";
 import { date } from "@/lib/format";
-import { can } from "@/lib/permissions";
+import { can, permissionFailure } from "@/lib/permissions";
 import { dashboard } from "@/server/services/organization";
-import { listTasks } from "@/server/services/tasks";
-import { listInvitations, listMembers } from "@/server/services/team";
+import { recentOpenTasks } from "@/server/services/tasks";
 import { orgPage } from "@/server/session";
+import { InviteMember } from "../team/team-forms";
 
 export default async function Dashboard() {
   const ctx = await orgPage("org:read");
-  const { subscription, organizationId, role } = ctx;
+  const { subscription, role } = ctx;
   const seesTeam = can(role, "team:read");
   const hasTasks = subscription?.plan.features.includes("TASKS");
-  const [{ organization, memberCount, seatsUsed, activity }, members, invitations, tasks] = await Promise.all([
+  const [{ organization, memberCount, seatsUsed, activity }, openTasks] = await Promise.all([
     dashboard(ctx),
-    seesTeam ? listMembers(organizationId) : [],
-    seesTeam ? listInvitations(organizationId) : [],
-    hasTasks ? listTasks(ctx) : [],
+    hasTasks ? recentOpenTasks(ctx) : [],
   ]);
-  const people = [
-    ...members.filter((m) => m.status === "ACTIVE").map((m) => ({ name: m.user.name })),
-    ...invitations.filter((i) => i.expiresAt > new Date()).map((i) => ({ name: i.name, isInvite: true })),
-  ];
   const max = subscription?.plan.maxMembers;
-  const open = max === undefined ? 0 : Math.max(0, max - seatsUsed);
-  const openTasks = tasks.filter((t) => t.status !== "DONE");
+  const open = Math.max(0, (max ?? 0) - seatsUsed);
+  const paid = Boolean(subscription?.billingCycle);
+  const canInvite = !permissionFailure(role, "team:invite", subscription);
+  const canReadActivity = !permissionFailure(role, "activity:read", subscription);
 
   return (
     <>
-      <PageHeader title="Dashboard" />
-      <section
-        aria-labelledby="seats"
-        className="mb-6 grid gap-8 rounded-xl bg-ink p-6 text-white md:p-8 xl:grid-cols-[320px_1fr] xl:items-center xl:gap-12"
-      >
-        <div>
-          <h2 id="seats" className="text-4xl">
-            {max === undefined ? (
-              "No active plan"
-            ) : (
-              <>
-                <span className="num">{open || "No"}</span> {open === 1 ? "seat" : "seats"} open
-              </>
-            )}
+      <PageHeader title="Dashboard" action={canInvite && <InviteMember disabled={open === 0} />} />
+      <div className="mb-5 grid gap-3 sm:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] sm:gap-4">
+        <section
+          aria-labelledby="plan-summary"
+          className="plan-surface flex flex-col items-start rounded-xl p-4 text-white sm:p-5"
+        >
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 text-xs font-medium text-white/85">
+              <Icon name="plans" /> Subscription
+            </span>
+            <Badge status={subscription ? "ACTIVE" : "EXPIRED"} />
+          </div>
+          <h2 id="plan-summary" className="mt-2 text-2xl font-semibold tracking-tight wrap-anywhere">
+            {subscription ? `${subscription.plan.name} plan` : "No active plan"}
           </h2>
-          <p className="num mt-3 text-white/75">
+          <p className="mt-1 text-sm text-white/85">
+            {!subscription
+              ? "Choose a plan to restore workspace access."
+              : subscription.endsAt
+                ? `${subscription.billingCycle === "YEARLY" ? "Yearly" : "Monthly"} · Ends ${date(subscription.endsAt)}`
+                : "No expiry date"}
+          </p>
+          <Link
+            className="btn mt-3 bg-white/10 text-white hover:bg-white/20 focus-visible:outline-white"
+            href={paid ? "/billing" : "/plans"}
+          >
+            {paid ? "View billing" : "See plans"}
+            <Icon name="chevron" />
+          </Link>
+        </section>
+        <section aria-labelledby="seat-summary" className="card p-4 sm:p-5">
+          <h2 id="seat-summary" className="inline-flex items-center gap-2 text-xs font-medium text-ink-2">
+            <Icon name="team" /> Team seats
+          </h2>
+          {max !== undefined && (
+            <div className="mt-2.5 space-y-2.5">
+              <div className="num flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <p>
+                  <span className="text-2xl font-semibold tracking-tight">{seatsUsed}</span>
+                  <span className="ml-1.5 text-sm text-ink-3">of {max} seats used</span>
+                </p>
+                <p className="text-xs font-medium text-brand">{open} available</p>
+              </div>
+              <SeatMeter used={seatsUsed} max={max} />
+            </div>
+          )}
+          <p className="num mt-2.5 text-xs text-ink-3">
             {memberCount} active {memberCount === 1 ? "member" : "members"}
             {seatsUsed > memberCount && `, ${seatsUsed - memberCount} invited`}
           </p>
-          <p className="mt-1 text-white/75">
-            {!subscription
-              ? "The subscription has expired"
-              : `${subscription.plan.name} plan is active, ${
-                  subscription.endsAt
-                    ? `paid ${subscription.billingCycle === "YEARLY" ? "yearly" : "monthly"} until ${date(subscription.endsAt)}`
-                    : "free with no expiry date"
-                }`}
-          </p>
-          <Link className="btn mt-6 bg-white text-ink hover:bg-line focus-visible:outline-white" href="/plans">
-            See plans
-          </Link>
-        </div>
-        <SeatPlan
-          people={people}
-          used={seatsUsed}
-          max={max ?? seatsUsed}
-          inviteHref={can(role, "team:invite") ? "/team" : undefined}
-        />
-      </section>
+        </section>
+      </div>
 
-      <div className={`grid items-start gap-x-6 ${hasTasks ? "lg:grid-cols-2" : ""}`}>
+      <div className={`grid items-start gap-x-4 ${hasTasks ? "xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]" : ""}`}>
         {hasTasks && (
           <Section
             title={can(role, "task:manage") ? "Open tasks" : "Your open tasks"}
@@ -93,10 +103,10 @@ export default async function Dashboard() {
               </Empty>
             ) : (
               <ul>
-                {openTasks.slice(0, 5).map((t) => (
+                {openTasks.map((t) => (
                   <li key={t.id} className="flex items-center justify-between gap-4 border-t border-line px-5 py-3">
                     <span className="min-w-0 wrap-anywhere">
-                      {t.title}
+                      <span className="font-medium">{t.title}</span>
                       <span className="block text-[13px] text-ink-3">{t.assignee?.user.name ?? "Nobody assigned"}</span>
                     </span>
                     <Badge status={t.status} />
@@ -106,13 +116,22 @@ export default async function Dashboard() {
             )}
           </Section>
         )}
-        <Section title={seesTeam ? "Recent activity" : "Your recent activity"}>
+        <Section
+          title={seesTeam ? "Recent activity" : "Your recent activity"}
+          action={
+            canReadActivity && (
+              <Link className="btn-link" href="/activity">
+                View activity
+              </Link>
+            )
+          }
+        >
           <ActivityList items={activity} />
         </Section>
       </div>
 
       <Section
-        title={organization.name}
+        title="Organization profile"
         action={
           can(role, "org:update") && (
             <Link className="btn-link" href="/settings">
@@ -123,6 +142,7 @@ export default async function Dashboard() {
       >
         <Facts
           items={[
+            ["Organization", organization.name],
             ["Industry", organization.industry],
             ["Phone", organization.phone],
             ["Website", organization.website],

@@ -254,5 +254,7 @@ model AuditLog {
 model RateLimit {
   key     String   @id
   count   Int
-  resetAt DateTime
+  resetAt DateTime @db.Timestamptz(3)
+
+  @@index([resetAt])
 }

@@ -2,9 +2,9 @@ import "server-only";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import { RULES, can, type Permission, type Rule } from "@/lib/permissions";
+import { permissionFailure, type Permission } from "@/lib/permissions";
 import { newToken, sha256 } from "./crypto";
-import { db } from "./db";
+import { db, type Tx } from "./db";
 import { AppError, forbidden } from "./errors";
 import { currentSubscription } from "./services/subscriptions";
 
@@ -14,16 +14,16 @@ const SESSION_DAYS = 7;
 export const sessionCookie = {
   httpOnly: true,
   sameSite: "lax",
-  // Secure unless this is development or a deliberate plain-http deployment.
-  secure: process.env.NODE_ENV === "production" && !process.env.APP_URL?.startsWith("http://"),
+  // Startup allows plain HTTP in production only for loopback checks.
+  secure: process.env.NODE_ENV === "production" && URL.parse(process.env.APP_URL ?? "")?.protocol !== "http:",
   path: "/",
   maxAge: SESSION_DAYS * 86_400,
 } as const;
 
-export async function createSession(userId: string) {
+export async function createSession(tx: Tx, userId: string) {
   const { token, tokenHash } = newToken();
-  await db.session.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
-  await db.session.create({
+  await tx.session.deleteMany({ where: { userId, expiresAt: { lt: new Date() } } });
+  await tx.session.create({
     data: { tokenHash, userId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86_400_000) },
   });
   return token;
@@ -69,11 +69,11 @@ export async function orgContext(token: string | undefined, permission: Permissi
     throw forbidden("Your organization is suspended. Contact support.", "SUSPENDED");
 
   const subscription = await currentSubscription(organization.id);
-  const rule: Rule = RULES[permission];
-  if (!can(role, permission)) throw forbidden();
-  if (rule.needsSubscription && !subscription)
+  const failure = permissionFailure(role, permission, subscription);
+  if (failure === "FORBIDDEN") throw forbidden();
+  if (failure === "SUBSCRIPTION_INACTIVE")
     throw new AppError(402, "SUBSCRIPTION_INACTIVE", "Your subscription has expired. Choose a plan to continue.");
-  if (rule.feature && subscription && !subscription.plan.features.includes(rule.feature))
+  if (failure === "FEATURE_NOT_IN_PLAN")
     throw forbidden("Your current plan doesn't include this feature.", "FEATURE_NOT_IN_PLAN");
 
   return {

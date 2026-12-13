@@ -4,7 +4,7 @@ import { ROLE_LABELS } from "@/lib/permissions";
 import type { inviteSchema, memberUpdateSchema } from "@/lib/schemas";
 import { audit } from "../audit";
 import { newToken } from "../crypto";
-import { db, lockOrg, type Tx } from "../db";
+import { db, lockOrg, lockUser, type Tx } from "../db";
 import { conflict, notFound } from "../errors";
 import { appUrl, sendMail } from "../mail";
 import type { OrgContext } from "../session";
@@ -98,6 +98,7 @@ export async function updateMember(ctx: OrgContext, id: string, input: z.output<
     const role = input.role === member.role ? undefined : input.role;
     const status = input.status === member.status ? undefined : input.status;
     if (member.userId === ctx.userId && (role || status)) throw conflict("You can't change your own role or status.");
+    if (status) await lockUser(tx, member.userId);
     if (status === "ACTIVE") await assertSeatAvailable(tx, organizationId);
 
     if (name) await tx.user.update({ where: { id: member.userId }, data: { name } });
@@ -127,6 +128,7 @@ export async function removeMember(ctx: OrgContext, id: string) {
   await db.$transaction(async (tx) => {
     const member = await findOwnMember(tx, ctx, id);
     if (member.userId === ctx.userId) throw conflict("You can't remove yourself.");
+    await lockUser(tx, member.userId);
     await tx.task.updateMany({ where: { organizationId, assigneeId: member.userId }, data: { assigneeId: null } });
     await tx.membership.delete({ where: { id } });
     await assertAdminRemains(tx, organizationId);

@@ -3,11 +3,12 @@ import type { z } from "zod";
 import { can } from "@/lib/permissions";
 import type { orgUpdateSchema } from "@/lib/schemas";
 import { audit } from "../audit";
-import { db } from "../db";
+import { db, type Prisma } from "../db";
 import type { OrgContext } from "../session";
 import { seatsUsed } from "./subscriptions";
 
 const withActor = { actor: { select: { name: true } } };
+const logOrder = [{ createdAt: "desc" }, { id: "desc" }] satisfies Prisma.AuditLogOrderByWithRelationInput[];
 
 /** What the dashboard shows for the caller's organization. */
 export async function dashboard(ctx: OrgContext) {
@@ -39,22 +40,47 @@ export async function updateOrganization(ctx: OrgContext, input: z.output<typeof
   });
 }
 
-/** The organization's audit log, newest first. */
-// shortcut: shows the latest 500 entries, add paging when an organization outgrows that
-export const activityLog = (ctx: OrgContext) =>
-  db.auditLog.findMany({
-    where: { organizationId: ctx.organizationId },
-    orderBy: { createdAt: "desc" },
-    take: 500,
-    include: withActor,
-  });
-
-/** The audit log as a spreadsheet file. */
-export async function activityCsv(ctx: OrgContext) {
-  // The leading quote stops a spreadsheet from running user text that looks like a formula.
-  const cell = (v: string) => `"${v.replace(/^[=+\-@\t\r]/, "'$&").replaceAll('"', '""')}"`;
-  const rows = (await activityLog(ctx)).map((a) =>
-    [a.createdAt.toISOString(), a.actor?.name ?? "System", a.action, a.message].map(cell).join(","),
+/** A page of the organization's audit log, newest first. */
+export async function activityLog(ctx: OrgContext, paging: { skip: number; take: number }) {
+  const where = { organizationId: ctx.organizationId };
+  const [items, total] = await db.$transaction(
+    [db.auditLog.findMany({ where, orderBy: logOrder, include: withActor, ...paging }), db.auditLog.count({ where })],
+    { isolationLevel: "RepeatableRead" },
   );
-  return ["Time,Actor,Action,Details", ...rows].join("\r\n");
+  return { items, total };
+}
+
+/** Streams the whole audit log in bounded batches. */
+export function activityCsv(ctx: OrgContext) {
+  // The leading quote stops a spreadsheet from running user text that looks like a formula.
+  const cell = (v: string) => `"${v.replace(/^[=+\-@\t\r\n]/, "'$&").replaceAll('"', '""')}"`;
+  const encoder = new TextEncoder();
+  const batchSize = 500;
+  let cursor: { createdAt: Date; id: string } | undefined;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode("Time,Actor,Action,Details"));
+    },
+    async pull(controller) {
+      const items = await db.auditLog.findMany({
+        where: {
+          organizationId: ctx.organizationId,
+          ...(cursor && {
+            OR: [{ createdAt: { lt: cursor.createdAt } }, { createdAt: cursor.createdAt, id: { lt: cursor.id } }],
+          }),
+        },
+        orderBy: logOrder,
+        take: batchSize,
+        include: withActor,
+      });
+      if (items.length) {
+        const rows = items.map((a) =>
+          [a.createdAt.toISOString(), a.actor?.name ?? "System", a.action, a.message].map(cell).join(","),
+        );
+        controller.enqueue(encoder.encode(`\r\n${rows.join("\r\n")}`));
+        cursor = items.at(-1);
+      }
+      if (items.length < batchSize) controller.close();
+    },
+  });
 }

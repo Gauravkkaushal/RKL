@@ -39,3 +39,15 @@ export const RULES = {
 export type Permission = keyof typeof RULES;
 
 export const can = (role: Role, permission: Permission) => RULES[permission].roles.includes(role);
+
+/** Gives the reason a route or navigation item is unavailable. */
+export function permissionFailure(
+  role: Role,
+  permission: Permission,
+  subscription: { plan: { features: readonly string[] } } | null,
+) {
+  const rule: Rule = RULES[permission];
+  if (!can(role, permission)) return "FORBIDDEN";
+  if (rule.needsSubscription && !subscription) return "SUBSCRIPTION_INACTIVE";
+  if (rule.feature && subscription && !subscription.plan.features.includes(rule.feature)) return "FEATURE_NOT_IN_PLAN";
+}

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Icon } from "@/components/icons";
 import { ActivityList, Badge, Occupancy, PageHeader, Section } from "@/components/ui";
 import { money } from "@/lib/format";
 import { listOrganizations, platformOverview } from "@/server/services/admin";
@@ -23,22 +24,24 @@ export default async function Overview() {
   return (
     <>
       <PageHeader title="Platform overview" />
-      <section className="card mb-6 overflow-hidden">
-        <div className="p-6">
-          <h2 className="font-normal text-ink-2">Revenue</h2>
-          <p className="num mt-2 text-4xl wrap-anywhere">{total(o.revenue)}</p>
-          <p className="num mt-2 text-ink-2">{total(o.monthRevenue)} in the last 30 days</p>
-        </div>
-        <dl className="flex flex-wrap gap-x-12 gap-y-4 border-t border-line px-6 py-4">
+      <div className="mb-5 grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <section className="plan-surface rounded-xl p-5 text-white">
+          <h2 className="inline-flex items-center gap-2 text-xs font-medium text-white/85">
+            <Icon name="billing" /> Revenue
+          </h2>
+          <p className="num mt-2 text-3xl font-semibold tracking-tight wrap-anywhere">{total(o.revenue)}</p>
+          <p className="num mt-2 text-xs text-white/85">{total(o.monthRevenue)} in the last 30 days</p>
+        </section>
+        <dl className="card grid grid-cols-2 gap-x-4 gap-y-3 p-4 sm:grid-cols-3 sm:p-5">
           {counts.map(([label, value]) => (
-            <div key={label}>
-              <dt className="text-[13px] text-ink-3">{label}</dt>
-              <dd className="num mt-1 text-lg">{value}</dd>
+            <div key={label} className="min-w-0">
+              <dt className="text-xs text-ink-3">{label}</dt>
+              <dd className="num mt-1 text-xl font-semibold tracking-tight">{value}</dd>
             </div>
           ))}
         </dl>
-      </section>
-      <div className="grid items-start gap-x-6 lg:grid-cols-2">
+      </div>
+      <div className="grid items-start gap-x-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <Section
           title="Newest organizations"
           action={

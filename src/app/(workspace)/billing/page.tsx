@@ -1,19 +1,27 @@
 import Link from "next/link";
 import { ConfirmButton } from "@/components/dialog";
-import { Badge, PageHeader, Section, Table } from "@/components/ui";
+import { Icon } from "@/components/icons";
+import { Badge, PageHeader, Pager, Section, Table } from "@/components/ui";
 import { can } from "@/lib/permissions";
 import { date, dateTime, money, subscriptionState } from "@/lib/format";
+import { pageSchema, pageWindow } from "@/lib/schemas";
 import { listPayments } from "@/server/services/payments";
-import { subscriptionHistory } from "@/server/services/subscriptions";
+import { scheduledFreeChange, subscriptionHistory } from "@/server/services/subscriptions";
 import { orgPage } from "@/server/session";
 
 const CYCLES = { MONTHLY: "Monthly", YEARLY: "Yearly" };
 
-export default async function Billing() {
+export default async function Billing({ searchParams }: PageProps<"/billing">) {
   const { organizationId, subscription, role } = await orgPage("billing:read");
   const canManage = can(role, "billing:manage");
-  const [history, payments] = await Promise.all([subscriptionHistory(organizationId), listPayments(organizationId)]);
-  const scheduledFree = history.find((s) => !s.billingCycle && subscriptionState(s) === "SCHEDULED");
+  const params = await searchParams;
+  const paymentsPage = pageSchema.parse(params);
+  const historyPage = pageSchema.parse({ ...params, page: params.subscriptionPage });
+  const [history, payments, scheduledFree] = await Promise.all([
+    subscriptionHistory(organizationId, pageWindow(historyPage)),
+    listPayments(organizationId, pageWindow(paymentsPage)),
+    scheduledFreeChange(organizationId),
+  ]);
   const { startsAt, endsAt, billingCycle, plan } = subscription ?? {};
   const now = new Date().getTime();
   const period = startsAt &&
@@ -34,12 +42,14 @@ export default async function Billing() {
           )
         }
       />
-      <section className="card mb-6 p-6">
+      <section className="card mb-5 p-4 sm:p-5">
         <div className="flex items-center justify-between gap-4">
-          <h2 className="font-normal text-ink-2">Current subscription</h2>
+          <h2 className="inline-flex items-center gap-2 text-sm font-medium text-ink-2">
+            <Icon name="billing" /> Current subscription
+          </h2>
           <Badge status={subscription ? subscriptionState(subscription) : "EXPIRED"} />
         </div>
-        <p className="mt-2 text-[28px] leading-9">{plan?.name ?? "No active plan"}</p>
+        <p className="mt-2 text-2xl font-semibold tracking-tight wrap-anywhere">{plan?.name ?? "No active plan"}</p>
         {!plan && <p className="mt-1 text-ink-2">Your last plan has ended. Choose a plan to unlock the workspace.</p>}
         {plan && (
           <p className="num mt-1 text-ink-2">
@@ -49,11 +59,14 @@ export default async function Billing() {
           </p>
         )}
         {period && (
-          <div className="mt-6">
-            <div aria-hidden className="h-1.5 overflow-hidden rounded-full bg-line">
-              <div className="h-full bg-ink" style={{ width: `${period.percent}%` }} />
+          <div className="mt-4 max-w-xl">
+            <div aria-hidden className="h-1.5 overflow-hidden rounded-full bg-sunken">
+              <div
+                className="h-full rounded-full bg-brand"
+                style={{ width: `${Math.min(100, Math.max(0, period.percent))}%` }}
+              />
             </div>
-            <p className="mt-2 flex justify-between gap-4 text-[13px] text-ink-3">
+            <p className="mt-2 flex flex-wrap justify-between gap-x-4 gap-y-1 text-xs text-ink-3">
               <span>Started {date(startsAt)}</span>
               <span>Ends {date(endsAt)}</span>
             </p>
@@ -82,17 +95,21 @@ export default async function Billing() {
         <Table
           head={["Date", "Plan", "Amount", "Status", "Razorpay order and payment"]}
           empty={
-            <>
-              No payments yet. They appear here when you buy a paid plan.
-              {canManage && (
-                <Link className="btn btn-secondary" href="/plans">
-                  See plans
-                </Link>
-              )}
-            </>
+            payments.total > 0 ? (
+              "No payments on this page."
+            ) : (
+              <>
+                No payments yet. They appear here when you buy a paid plan.
+                {canManage && (
+                  <Link className="btn btn-secondary" href="/plans">
+                    See plans
+                  </Link>
+                )}
+              </>
+            )
           }
         >
-          {payments.map((p) => (
+          {payments.items.map((p) => (
             <tr key={p.id}>
               <td className="whitespace-nowrap">{dateTime(p.paidAt ?? p.createdAt)}</td>
               <td className="whitespace-nowrap">
@@ -102,6 +119,32 @@ export default async function Billing() {
               <td>
                 <Badge status={p.status} />
                 {p.failureReason && <p className="mt-1 text-xs text-ink-3">{p.failureReason}</p>}
+                {canManage && p.status === "PAID" && !p.subscriptionId && p.failureReason && (
+                  <ConfirmButton
+                    label="Retry activation"
+                    className="btn-link"
+                    danger={false}
+                    method="POST"
+                    path="/api/payments/reconcile"
+                    body={{ razorpay_order_id: p.razorpayOrderId }}
+                    title="Retry plan activation"
+                    message="Retry activating the plan using the payment already received."
+                    success="Plan activation retried"
+                  />
+                )}
+                {canManage && p.status === "CREATED" && (
+                  <ConfirmButton
+                    label="Cancel checkout"
+                    className="btn-link"
+                    danger={false}
+                    method="POST"
+                    path="/api/payments/cancel"
+                    body={{ razorpay_order_id: p.razorpayOrderId }}
+                    title="Cancel the pending checkout"
+                    message="Cancel this checkout to select another plan or billing cycle. Payments already received will still be recorded."
+                    success="Checkout cancelled"
+                  />
+                )}
                 {canManage && (p.status === "FAILED" || p.status === "CANCELLED") && (
                   <Link className="btn-link" href="/plans">
                     Try again
@@ -116,11 +159,21 @@ export default async function Billing() {
             </tr>
           ))}
         </Table>
+        <Pager
+          page={paymentsPage.page}
+          total={payments.total}
+          size={paymentsPage.pageSize}
+          query={{ pageSize: paymentsPage.pageSize, subscriptionPage: historyPage.page }}
+          label="Payment pages"
+        />
       </Section>
 
       <Section title="Subscription history">
-        <Table head={["Plan", "Billing cycle", "Starts", "Ends", "Status"]} empty="No subscriptions yet">
-          {history.map((s) => (
+        <Table
+          head={["Plan", "Billing cycle", "Starts", "Ends", "Status"]}
+          empty={history.total ? "No subscriptions on this page." : "No subscriptions yet"}
+        >
+          {history.items.map((s) => (
             <tr key={s.id}>
               <td>{s.plan.name}</td>
               <td>{s.billingCycle ? CYCLES[s.billingCycle] : "Free"}</td>
@@ -132,6 +185,14 @@ export default async function Billing() {
             </tr>
           ))}
         </Table>
+        <Pager
+          page={historyPage.page}
+          total={history.total}
+          size={historyPage.pageSize}
+          query={paymentsPage}
+          pageParam="subscriptionPage"
+          label="Subscription history pages"
+        />
       </Section>
     </>
   );

@@ -1,6 +1,6 @@
 # Tests
 
-Run on 11 December 2026: **74 of 74 passed**.
+Run on 12 December 2026: **91 of 91 passed** on PostgreSQL 17. The initial run on 11 December passed 74 of 74 tests.
 
 ```bash
 docker compose up -d
@@ -48,11 +48,12 @@ In Microsoft Edge, against a freshly seeded database:
 
 ## Razorpay sandbox
 
-- [ ] Pay with a test card: the plan activates
-- [ ] Close the checkout: the plan doesn't change
-- [ ] Resend a webhook from the Razorpay Dashboard: nothing changes
+- [x] Completed the ₹999 Pro monthly checkout using Razorpay Test Mode netbanking on 12 December 2026. Razorpay's Payments API returned `captured` with the matching order, amount and currency. PostgreSQL recorded `PAID` and the Pro subscription became `ACTIVE`.
+- [x] Closed a separate Test Mode checkout while the workspace was on Free. PostgreSQL recorded `CANCELLED` with no linked subscription, and the workspace stayed on Free.
+- [ ] Receive a signed delivery from Razorpay Test Mode and verify its recorded outcome.
+- [ ] Redeliver the event and verify only one subscription change is applied.
 
-## Full results
+## Full results from 11 December 2026
 
 ```
 ✓ admin.test.ts > #12 suspension > a disabled user is signed out and cannot sign in

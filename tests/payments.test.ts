@@ -1,7 +1,18 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, test } from "vitest";
+import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/server/db";
 import { addCycle } from "@/server/services/subscriptions";
-import { addMember, buyPlan, checkoutResponse, currentPlan, fakeRazorpay, registerOrg, webhook } from "./helpers";
+import {
+  addMember,
+  buyPlan,
+  checkoutResponse,
+  currentPlan,
+  fakeRazorpay,
+  masterAdmin,
+  registerOrg,
+  webhook,
+} from "./helpers";
 
 const order = { planId: "pro", billingCycle: "MONTHLY" };
 const paidSubscriptions = () => db.subscription.count({ where: { billingCycle: { not: null } } });
@@ -137,6 +148,14 @@ describe("#11 replays", () => {
     expect(await paidSubscriptions()).toBe(1);
   });
 
+  test("retries of a failed notification with new delivery IDs record one failure", async () => {
+    const { orderId } = await orgWithOrder();
+    const failure = fakeRazorpay.pay(orderId, { status: "failed", error_description: "Card declined" });
+    expect((await webhook("payment.failed", failure)).body.status).toBe("processed");
+    expect((await webhook("payment.failed", failure)).body.status).toBe("duplicate");
+    expect(await db.auditLog.count({ where: { action: "payment.failed" } })).toBe(1);
+  });
+
   test("the callback and different webhook events for one payment apply once between them", async () => {
     const a = await registerOrg("a");
     const { payment } = await buyPlan(a, "pro");
@@ -157,6 +176,151 @@ describe("#11 replays", () => {
 });
 
 describe("plan changes", () => {
+  test("concurrent renewal requests reuse one checkout and other cycles wait until cancellation", async () => {
+    const a = await registerOrg("a");
+    await buyPlan(a, "pro");
+    const [first, second] = await Promise.all([
+      a.post("/api/payments/orders", order),
+      a.post("/api/payments/orders", order),
+    ]);
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(first.body.orderId).toBe(second.body.orderId);
+    expect(await db.payment.count({ where: { organizationId: a.orgId, status: "CREATED" } })).toBe(1);
+    const yearly = { ...order, billingCycle: "YEARLY" };
+    expect((await a.post("/api/payments/orders", yearly)).body.error.code).toBe("CHECKOUT_PENDING");
+    expect((await a.post("/api/payments/cancel", { razorpay_order_id: first.body.orderId })).status).toBe(200);
+    const openYearly = await a.post("/api/payments/orders", yearly);
+    expect(openYearly.status).toBe(201);
+    const yearlyWhere = { razorpayOrderId: openYearly.body.orderId };
+    await db.payment.update({ where: yearlyWhere, data: { createdAt: new Date(Date.now() - 31 * 60_000) } });
+    expect((await a.post("/api/payments/orders", order)).status).toBe(201);
+    expect(await db.payment.findUnique({ where: yearlyWhere })).toMatchObject({
+      status: "CANCELLED",
+      failureReason: "Checkout expired before payment",
+    });
+  });
+
+  test("a renewal captured after a replacement was scheduled stays paid for later reconciliation", async () => {
+    const a = await registerOrg("a");
+    await buyPlan(a, "pro");
+    const old = await a.post("/api/payments/orders", order);
+    expect((await a.post("/api/payments/cancel", { razorpay_order_id: old.body.orderId })).status).toBe(200);
+    await buyPlan(a, "pro", "YEARLY");
+    const charged = fakeRazorpay.pay(old.body.orderId);
+    const verified = await a.post("/api/payments/verify", checkoutResponse(charged));
+    expect(verified.body).toMatchObject({ status: "PAID", planChangePending: true });
+    expect(await paidSubscriptions()).toBe(2);
+    expect(await db.payment.findUnique({ where: { razorpayOrderId: old.body.orderId } })).toMatchObject({
+      status: "PAID",
+      subscriptionId: null,
+      razorpayPaymentId: charged.id,
+    });
+    const replay = await a.post("/api/payments/reconcile", { razorpay_order_id: old.body.orderId });
+    expect(replay.body.error.code).toBe("PAID_CHANGE_SCHEDULED");
+  });
+
+  test("a scheduled free plan protects seats on reactivation and cannot be edited below reserved seats", async () => {
+    const a = await registerOrg("a");
+    await buyPlan(a, "pro");
+    const member = await addMember(a, "member@a.test");
+    await addMember(a, "other@a.test");
+    const inactive = await addMember(a, "inactive@a.test");
+    const memberUrl = `/api/team/${inactive.membership.id}`;
+    expect((await a.patch(memberUrl, { status: "INACTIVE" })).status).toBe(200);
+    expect((await a.post("/api/subscription", { planId: "free" })).status).toBe(201);
+    expect((await a.patch(memberUrl, { status: "ACTIVE" })).body.error.code).toBe("PLAN_LIMIT_BLOCKED");
+
+    const { name, description, tier, monthlyPrice, yearlyPrice, currency, features } = await db.plan.findUniqueOrThrow({
+      where: { id: "free" },
+    });
+    const admin = await masterAdmin();
+    const update = { name, description, tier, monthlyPrice, yearlyPrice, currency, features, maxMembers: 2 };
+    expect((await admin.put("/api/admin/plans/free", update)).body.error.code).toBe("PLAN_LIMIT_BLOCKED");
+    expect((await a.patch(`/api/team/${member.membership.id}`, { status: "INACTIVE" })).status).toBe(200);
+    expect((await admin.put("/api/admin/plans/free", update)).status).toBe(200);
+  });
+
+  test("a downgrade protects pending seats and preserves a late charge until the team fits", async () => {
+    const a = await registerOrg("a");
+    const b = await registerOrg("b");
+    await buyPlan(a, "business");
+    await db.plan.update({ where: { id: "pro" }, data: { maxMembers: 2 } });
+    await addMember(a, "current@a.test");
+
+    const orderResult = await a.post("/api/payments/orders", order);
+    expect(orderResult.status).toBe(201);
+    const orderId = orderResult.body.orderId as string;
+    const invite = { name: "Next Member", email: "next@a.test", role: "MEMBER" };
+    expect((await a.post("/api/team/invitations", invite)).body.error.code).toBe("PLAN_LIMIT_BLOCKED");
+    expect((await a.post("/api/payments/cancel", { razorpay_order_id: orderId })).status).toBe(200);
+    const extra = await addMember(a, invite.email);
+
+    expect((await webhook("payment.captured", fakeRazorpay.pay(orderId))).body.status).toBe("processed");
+    const existing = await db.payment.findUniqueOrThrow({ where: { razorpayOrderId: orderId } });
+    expect(existing).toMatchObject({ status: "PAID", subscriptionId: null, amount: 99900 });
+    expect(await currentPlan(a)).toBe("business");
+
+    const request = { razorpay_order_id: orderId };
+    expect((await b.post("/api/payments/reconcile", request)).status).toBe(404);
+    expect((await a.post("/api/payments/reconcile", request)).body.error.code).toBe("PLAN_LIMIT_BLOCKED");
+    expect((await a.patch(`/api/team/${extra.membership.id}`, { status: "INACTIVE" })).status).toBe(200);
+    expect((await a.post("/api/payments/orders", order)).body.error.code).toBe("PLAN_CHANGE_PENDING");
+    expect((await a.post("/api/payments/reconcile", request)).body).toMatchObject({
+      status: "PAID",
+      planChangePending: false,
+    });
+    expect((await a.post("/api/payments/reconcile", request)).body.alreadyProcessed).toBe(true);
+    expect(
+      await db.payment.findUniqueOrThrow({ where: { id: existing.id }, include: { subscription: true } }),
+    ).toMatchObject({
+      status: "PAID",
+      failureReason: null,
+      subscription: { planId: "pro" },
+    });
+    expect((await a.patch(`/api/team/${extra.membership.id}`, { status: "ACTIVE" })).body.error.code).toBe(
+      "PLAN_LIMIT_BLOCKED",
+    );
+  });
+
+  test("the schedule migration preserves captured legacy payments and records why over-cap schedules were cleared", async () => {
+    const paid = await registerOrg("paid");
+    await buyPlan(paid, "business");
+    await addMember(paid, "paid-member@paid.test");
+    const { payment } = await buyPlan(paid, "pro");
+    const paidWhere = { razorpayOrderId: payment.order_id };
+    const before = await db.payment.findUniqueOrThrow({ where: paidWhere });
+
+    const free = await registerOrg("free");
+    await buyPlan(free, "business");
+    await addMember(free, "free-member@free.test");
+    const scheduled = await free.post("/api/subscription", { planId: "free" });
+    expect(scheduled.status).toBe(201);
+
+    // Mimic legacy plan edits made before future seat counts were protected.
+    await db.plan.updateMany({ where: { id: { in: ["pro", "free"] } }, data: { maxMembers: 1 } });
+    const sql = await readFile(
+      new URL("../prisma/migrations/20261212170000_reconcile_over_capacity_schedules/migration.sql", import.meta.url),
+      "utf8",
+    );
+    await db.$executeRaw(Prisma.raw(sql));
+
+    expect(await db.payment.findUnique({ where: paidWhere })).toMatchObject({
+      status: "PAID",
+      amount: before.amount,
+      razorpayPaymentId: before.razorpayPaymentId,
+      paidAt: before.paidAt,
+      subscriptionId: null,
+      failureReason: expect.stringContaining("seat limit"),
+    });
+    for (const id of [before.subscriptionId!, scheduled.body.id])
+      expect(await db.subscription.findUnique({ where: { id } })).toMatchObject({ status: "CANCELLED" });
+    expect(await db.auditLog.count({ where: { organizationId: paid.orgId, action: "payment.plan_pending" } })).toBe(1);
+    expect(
+      await db.auditLog.count({ where: { organizationId: free.orgId, action: "subscription.schedule_cancelled" } }),
+    ).toBe(1);
+  });
+
   test("an upgrade is immediate and replaces the old plan", async () => {
     const a = await registerOrg("a");
     await buyPlan(a, "pro");

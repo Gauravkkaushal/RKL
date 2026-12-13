@@ -38,7 +38,7 @@ export function PlanPicker({
   if (plans.length === 0) return <p className="card p-12 text-center text-ink-3">No plans are available right now</p>;
   return (
     <>
-      <fieldset className="mb-6 inline-flex rounded-lg bg-sunken p-1">
+      <fieldset className="mb-5 inline-flex rounded-lg border border-line bg-page p-1">
         <legend className="sr-only">Billing cycle</legend>
         {(["MONTHLY", "YEARLY"] as const).map((c) => (
           <label
@@ -50,7 +50,7 @@ export function PlanPicker({
           </label>
         ))}
       </fieldset>
-      <ul className="flex flex-wrap gap-px overflow-hidden rounded-xl border border-line bg-line">
+      <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-4">
         {plans.map((plan) => (
           <PlanCard
             key={plan.id}
@@ -100,24 +100,29 @@ function PlanCard({
   const saving = cycle === "YEARLY" ? plan.monthlyPrice * 12 - plan.yearlyPrice : 0;
 
   return (
-    <li className="flex min-w-0 flex-1 basis-56 flex-col bg-surface p-6">
-      <h2 className="text-lg">{plan.name}</h2>
-      <p className="mt-1 text-ink-2">{isCurrent ? "Your current plan" : plan.description}</p>
-      <p className="num mt-6 text-[28px] leading-9">
+    <li className={`card flex min-w-0 flex-col p-4 sm:p-5 ${isCurrent ? "border-brand/45" : ""}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="min-w-0 text-lg font-semibold tracking-tight wrap-anywhere">{plan.name}</h2>
+        {isCurrent && (
+          <span className="rounded-full bg-brand-soft px-2 py-1 text-xs font-medium text-brand">Current plan</span>
+        )}
+      </div>
+      <p className="mt-1 text-sm text-ink-2">{plan.description}</p>
+      <p className="num mt-4 text-[28px] leading-tight font-semibold tracking-tight wrap-anywhere">
         {isFree ? "Free" : money(price, plan.currency)}
         {!isFree && <span className="text-sm text-ink-3"> per {cycle === "MONTHLY" ? "month" : "year"}</span>}
       </p>
       <p className="num min-h-5 text-[13px] text-ink-3">
         {saving > 0 && `${money(saving, plan.currency)} less than 12 monthly payments`}
       </p>
-      <div className="mt-4 mb-2">
+      <div className="mt-3 space-y-2 rounded-lg bg-page p-3">
+        <p className={`text-xs ${isTooSmall ? "text-danger" : "text-ink-2"}`}>
+          {plan.maxMembers} {plan.maxMembers === 1 ? "seat" : "seats"},{" "}
+          {isTooSmall ? `but your team uses ${seats}` : `your team uses ${seats}`}
+        </p>
         <SeatMeter used={seats} max={plan.maxMembers} />
       </div>
-      <p className={isTooSmall ? "text-danger" : "text-ink-2"}>
-        {plan.maxMembers} {plan.maxMembers === 1 ? "seat" : "seats"},{" "}
-        {isTooSmall ? `but your team uses ${seats}` : `your team uses ${seats}`}
-      </p>
-      <ul className="mt-6 mb-6 space-y-2">
+      <ul className="my-5 space-y-2.5">
         {Object.entries(FEATURES).map(([feature, label]) => {
           const isIncluded = plan.features.includes(feature);
           return (

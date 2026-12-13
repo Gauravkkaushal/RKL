@@ -2,7 +2,7 @@ import "server-only";
 import type { z } from "zod";
 import { can } from "@/lib/permissions";
 import type { taskSchema, taskUpdateSchema } from "@/lib/schemas";
-import { db } from "../db";
+import { db, type Prisma } from "../db";
 import { AppError, forbidden, notFound } from "../errors";
 import type { OrgContext } from "../session";
 
@@ -12,13 +12,23 @@ const visibleTo = (ctx: OrgContext) => ({
   ...(!can(ctx.role, "task:manage") && { assigneeId: ctx.userId }),
 });
 
-/** Tasks the caller may see. */
-export const listTasks = (ctx: OrgContext) =>
-  db.task.findMany({
-    where: visibleTo(ctx),
-    include: { assignee: { select: { user: { select: { name: true } } } } },
-    orderBy: { createdAt: "desc" },
-  });
+const taskList = {
+  include: { assignee: { select: { user: { select: { name: true } } } } },
+  orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+} satisfies Prisma.TaskFindManyArgs;
+
+/** A page of tasks the caller may see. */
+export async function listTasks(ctx: OrgContext, paging: { skip: number; take: number }) {
+  const where = visibleTo(ctx);
+  const [items, total] = await db.$transaction(
+    [db.task.findMany({ where, ...taskList, ...paging }), db.task.count({ where })],
+    { isolationLevel: "RepeatableRead" },
+  );
+  return { items, total };
+}
+
+export const recentOpenTasks = (ctx: OrgContext) =>
+  db.task.findMany({ where: { ...visibleTo(ctx), status: { not: "DONE" } }, ...taskList, take: 5 });
 
 async function assertAssignable(ctx: OrgContext, userId: string | null | undefined) {
   if (!userId) return;

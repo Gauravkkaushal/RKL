@@ -1,4 +1,4 @@
-import type { BillingCycle, Plan } from "@/generated/prisma/client";
+import { Prisma, type BillingCycle, type Plan } from "@/generated/prisma/client";
 import { audit } from "../audit";
 import { db, lockOrg, type Tx } from "../db";
 import { AppError, conflict, notFound } from "../errors";
@@ -12,6 +12,20 @@ const isLive = (now: Date) => ({
   OR: [{ endsAt: null }, { endsAt: { gt: now } }],
 });
 
+export const scheduledChange = (organizationId: string, now = new Date()) => ({
+  organizationId,
+  status: "ACTIVE" as const,
+  startsAt: { gt: now },
+});
+
+export const checkoutCutoff = (now: Date) => new Date(now.getTime() - 30 * 60_000);
+
+export const openCheckout = (organizationId: string, now: Date) => ({
+  organizationId,
+  status: "CREATED" as const,
+  createdAt: { gt: checkoutCutoff(now) },
+});
+
 /** Filter for subscriptions in effect at `now`. */
 export const inEffect = (now = new Date()) => ({ ...isLive(now), startsAt: { lte: now } });
 
@@ -19,9 +33,27 @@ export const inEffect = (now = new Date()) => ({ ...isLive(now), startsAt: { lte
 export const currentSubscription = (organizationId: string, tx: Tx = db) =>
   tx.subscription.findFirst({ where: { organizationId, ...inEffect() }, include: { plan: true } });
 
-/** Every subscription the organization has had, newest first. */
-export const subscriptionHistory = (organizationId: string) =>
-  db.subscription.findMany({ where: { organizationId }, include: { plan: true }, orderBy: { startsAt: "desc" } });
+/** Subscription history, newest first. */
+export async function subscriptionHistory(organizationId: string, paging: { skip: number; take: number }) {
+  const where = { organizationId };
+  const [items, total] = await Promise.all([
+    db.subscription.findMany({
+      where,
+      ...paging,
+      include: { plan: true },
+      orderBy: [{ startsAt: "desc" }, { id: "desc" }],
+    }),
+    db.subscription.count({ where }),
+  ]);
+  return { items, total };
+}
+
+export const scheduledFreeChange = (organizationId: string) =>
+  db.subscription.findFirst({
+    where: { ...scheduledChange(organizationId), billingCycle: null },
+    include: { plan: true },
+    orderBy: [{ startsAt: "asc" }, { id: "asc" }],
+  });
 
 /** Plans an organization can choose. */
 export const activePlans = () => db.plan.findMany({ where: { isActive: true }, orderBy: { tier: "asc" } });
@@ -88,26 +120,53 @@ export async function seatsUsed(organizationId: string, tx: Tx = db) {
   return members + invites;
 }
 
+// Hold the cap stable while changing the seat count or scheduling a change. A plan edit takes an exclusive row lock.
+export function lockPlanLimits(tx: Tx, planIds: string[]) {
+  return tx.$queryRaw`SELECT id FROM "Plan" WHERE id IN (${Prisma.join(planIds)}) ORDER BY id FOR SHARE`;
+}
+
+export const capacityProblem = (plan: Pick<Plan, "maxMembers" | "name">, used: number) =>
+  used > plan.maxMembers
+    ? `${plan.name} allows ${plan.maxMembers} members and you have ${used}, including pending invites. Remove some first.`
+    : null;
+
 /** Rejects when the plan has no seat left. The caller must hold the organization lock. */
 export async function assertSeatAvailable(tx: Tx, organizationId: string) {
-  const subscription = await currentSubscription(organizationId, tx);
-  if (!subscription)
+  const now = new Date();
+  const current = await tx.subscription.findFirst({
+    where: { organizationId, ...inEffect(now) },
+    select: { planId: true },
+  });
+  if (!current)
     throw new AppError(402, "SUBSCRIPTION_INACTIVE", "The subscription has expired. Choose a plan to continue.");
-  const { maxMembers, name } = subscription.plan;
+  const future = await tx.subscription.findMany({
+    where: scheduledChange(organizationId, now),
+    select: { planId: true },
+  });
+  const orders = await tx.payment.findMany({ where: openCheckout(organizationId, now), select: { planId: true } });
+  const planIds = [
+    ...new Set([current.planId, ...future.map((row) => row.planId), ...orders.map((row) => row.planId)]),
+  ];
+  await lockPlanLimits(tx, planIds);
+  const { maxMembers, name } = await tx.plan.findFirstOrThrow({
+    where: { id: { in: planIds } },
+    orderBy: [{ maxMembers: "asc" }, { id: "asc" }],
+    select: { maxMembers: true, name: true },
+  });
   if ((await seatsUsed(organizationId, tx)) >= maxMembers)
-    throw conflict(`The ${name} plan allows ${maxMembers} members. Upgrade to add more.`, "PLAN_LIMIT_BLOCKED");
+    throw conflict(
+      `The ${name} plan allows ${maxMembers} members. Review your current plan and upcoming changes.`,
+      "PLAN_LIMIT_BLOCKED",
+    );
 }
 
 /** Checks shared by free and paid plan selection. */
-export async function assertSelectable(organizationId: string, planId: string, tx: Tx = db) {
+export async function assertSelectable(organizationId: string, planId: string, tx: Tx) {
+  await lockPlanLimits(tx, [planId]);
   const plan = await tx.plan.findFirst({ where: { id: planId, isActive: true } });
   if (!plan) throw notFound("Plan");
-  const used = await seatsUsed(organizationId, tx);
-  if (used > plan.maxMembers)
-    throw conflict(
-      `${plan.name} allows ${plan.maxMembers} members and you have ${used}, including pending invites. Remove some first.`,
-      "PLAN_LIMIT_BLOCKED",
-    );
+  const problem = capacityProblem(plan, await seatsUsed(organizationId, tx));
+  if (problem) throw conflict(problem, "PLAN_LIMIT_BLOCKED");
   return plan;
 }
 
@@ -137,6 +196,7 @@ export async function selectFreePlan(ctx: OrgContext, planId: string) {
 /** Undoes a scheduled move to a free plan. A period that was paid for can't be cancelled here. */
 export async function cancelScheduledChange(ctx: OrgContext) {
   return db.$transaction(async (tx) => {
+    await lockOrg(tx, ctx.organizationId);
     const { count } = await tx.subscription.updateMany({
       where: { organizationId: ctx.organizationId, status: "ACTIVE", billingCycle: null, startsAt: { gt: new Date() } },
       data: { status: "CANCELLED" },

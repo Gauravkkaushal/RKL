@@ -34,8 +34,8 @@ export default async function Team({ searchParams }: PageProps<"/team">) {
         description={max ? `${seats} of ${max} seats used` : undefined}
         action={canInvite && <InviteMember />}
       />
-      <form className="mb-6 flex flex-wrap items-end gap-4">
-        <label className="min-w-48 flex-1 font-medium">
+      <form className="card mb-5 flex flex-wrap items-end gap-3 p-3 sm:p-4">
+        <label className="min-w-0 flex-1 basis-48 font-medium">
           Search
           <input
             className="input mt-1.5 font-normal"
@@ -186,7 +186,7 @@ function Person({
         <span className="block text-[13px] text-ink-3">{when}</span>
       </p>
       <p className="w-20">{status !== "ACTIVE" && <Badge status={status} />}</p>
-      <div className="flex gap-4 sm:w-52 sm:justify-end">{children}</div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 sm:w-52 sm:justify-end">{children}</div>
     </li>
   );
 }

@@ -25,8 +25,10 @@ function loadRazorpay() {
     const script = document.createElement("script");
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
     script.onload = () => resolve();
-    script.onerror = () =>
+    script.onerror = () => {
+      script.remove();
       reject(new ApiError("Couldn't load the payment window. Check your connection and try again."));
+    };
     document.head.append(script);
   });
 }
@@ -37,38 +39,49 @@ export function useCheckout() {
   const [pendingPlanId, setPendingPlanId] = useState<string | null>(null);
 
   async function pay(planId: string, billingCycle: string) {
+    let confirmingPayment = false;
     const done = (message: string, isError = false) => {
       toast(message, isError);
       setPendingPlanId(null);
     };
     // This callback proves nothing by itself: the server checks the signature before activating anything.
     const onSuccess = async (response: Success) => {
+      confirmingPayment = true;
       try {
         // Razorpay may add fields of its own, and the server accepts only these three.
         const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = response;
-        await api("POST", "/api/payments/verify", { razorpay_order_id, razorpay_payment_id, razorpay_signature });
-        done("Payment verified. Your plan is up to date.");
+        const result = await api<{ planChangePending: boolean }>("POST", "/api/payments/verify", {
+          razorpay_order_id,
+          razorpay_payment_id,
+          razorpay_signature,
+        });
+        done(
+          result.planChangePending
+            ? "Payment received. Open Billing to finish the plan change."
+            : "Payment verified. Your plan is up to date.",
+        );
         router.push("/billing");
         router.refresh();
       } catch {
-        done(
-          "We couldn't confirm your payment yet. If you were charged, your plan updates automatically in a few minutes.",
-          true,
-        );
+        done("We couldn't confirm your payment yet. Check Billing in a few minutes before trying again.", true);
       }
     };
     const onDismiss = async (orderId: string) => {
+      if (confirmingPayment) return;
       await api("POST", "/api/payments/cancel", { razorpay_order_id: orderId }).catch(() => {});
       done("Payment not completed. Your plan hasn't changed.", true);
       router.refresh();
     };
 
     setPendingPlanId(planId);
+    let orderId: string | undefined;
     try {
-      const order = await api<Order>("POST", "/api/payments/orders", { planId, billingCycle });
       await loadRazorpay();
-      if (!window.Razorpay) throw new Error("Razorpay Checkout loaded without its constructor");
-      new window.Razorpay({
+      if (!window.Razorpay) throw new ApiError("Couldn't load the payment window. Please try again.");
+      const Razorpay = window.Razorpay;
+      const order = await api<Order>("POST", "/api/payments/orders", { planId, billingCycle });
+      orderId = order.orderId;
+      new Razorpay({
         key: order.keyId,
         order_id: order.orderId,
         amount: order.amount,
@@ -81,6 +94,10 @@ export function useCheckout() {
         modal: { ondismiss: () => onDismiss(order.orderId) },
       }).open();
     } catch (err) {
+      if (orderId && !confirmingPayment) {
+        await api("POST", "/api/payments/cancel", { razorpay_order_id: orderId }).catch(() => {});
+        router.refresh();
+      }
       done(errorMessage(err), true);
     }
   }

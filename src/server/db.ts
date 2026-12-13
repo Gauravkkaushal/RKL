@@ -18,3 +18,7 @@ export type { Prisma };
 /** Serializes writes that must be checked against an organization-wide rule (seat limit, plan change). */
 export const lockOrg = (tx: Tx, organizationId: string) =>
   tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId} FOR UPDATE`;
+
+/** Acquire before changing credentials, membership access or sessions for an account. */
+export const lockUser = (tx: Tx, userId: string) =>
+  tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR NO KEY UPDATE`;

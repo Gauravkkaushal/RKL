@@ -66,13 +66,14 @@ Roles: **A** Organization Admin, **M** Manager, **T** Team Member.
 | GET | `/api/activity` | A M | Needs a plan with the activity log |
 | GET | `/api/activity/export` | A M | CSV; needs a plan with export |
 | GET | `/api/plans` | A M T | Plans on offer |
-| GET | `/api/subscription` | A M T | Current plan and history |
+| GET | `/api/subscription` | A M T | `data.current` and paginated `data.history`, with `meta` |
 | POST | `/api/subscription` | A | `planId` of a **free** plan; a paid one returns 402 |
 | DELETE | `/api/subscription/scheduled` | A | Undo a scheduled move to a free plan |
 | GET | `/api/payments` | A M T | |
 | POST | `/api/payments/orders` | A | `planId, billingCycle` (`MONTHLY` or `YEARLY`) |
 | POST | `/api/payments/verify` | A | Razorpay Checkout's response |
 | POST | `/api/payments/cancel` | A | `razorpay_order_id` |
+| POST | `/api/payments/reconcile` | A | `razorpay_order_id` of an already-paid plan change waiting to be applied |
 
 ## Master Admin
 
@@ -115,7 +116,7 @@ POST /api/team/invitations
 { "name": "Dev Shah", "email": "dev@example.com", "role": "MEMBER" }
 
 409 Conflict
-{ "error": { "code": "PLAN_LIMIT_BLOCKED", "message": "The Free plan allows 3 members. Upgrade to add more." } }
+{ "error": { "code": "PLAN_LIMIT_BLOCKED", "message": "The Free plan allows 3 members. Review your current plan and upcoming changes." } }
 ```
 
 ### Buy a plan
@@ -136,17 +137,17 @@ POST /api/payments/verify
 { "razorpay_order_id": "order_...", "razorpay_payment_id": "pay_...", "razorpay_signature": "9ef4d..." }
 
 200 OK
-{ "data": { "status": "PAID", "alreadyProcessed": false } }
+{ "data": { "status": "PAID", "alreadyProcessed": false, "planChangePending": false } }
 ```
 
 Sending it again returns `"alreadyProcessed": true` and changes nothing. A wrong signature returns `400 INVALID_SIGNATURE`.
+When the payment is captured but the change cannot be applied yet, `planChangePending` is `true`. The organization admin can apply the paid change from Billing once the plan fits or the earlier scheduled change starts. No new payment is taken.
 
 ### Webhook
 
 ```http
 POST /api/webhooks/razorpay
 X-Razorpay-Signature: <HMAC-SHA256 of the raw body>
-X-Razorpay-Event-Id: evt_...
 
 200 OK
 { "data": { "status": "processed" } }     or "duplicate", or "ignored"

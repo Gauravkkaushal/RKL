@@ -3,6 +3,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Dialog } from "@/components/dialog";
 import { Field, Form, SelectField, Submit } from "@/components/form";
+import { Icon } from "@/components/icons";
 import { useToast } from "@/components/toast";
 import type { Role } from "@/generated/prisma/enums";
 import { ROLE_LABELS } from "@/lib/permissions";
@@ -14,9 +15,18 @@ const roleOptions = (["MANAGER", "MEMBER"] as const).map((role) => (
   </option>
 ));
 
-export function InviteMember() {
+export function InviteMember({ disabled }: { disabled?: boolean }) {
   return (
-    <Dialog label="Invite member" title="Invite a team member">
+    <Dialog
+      label={
+        <>
+          <Icon name="plus" />
+          Invite member
+        </>
+      }
+      title="Invite a team member"
+      disabled={disabled}
+    >
       {() => <InviteForm />}
     </Dialog>
   );

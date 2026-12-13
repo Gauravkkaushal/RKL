@@ -146,4 +146,26 @@ describe("invitations", () => {
     expect((await accept("Takeover10")).status).toBe(401);
     expect((await accept(PASSWORD)).status).toBe(201);
   });
+
+  test("an account can join one workspace when accepting overlapping invitations", async () => {
+    const a = await registerOrg("a");
+    const b = await registerOrg("b");
+    const email = "one@a.test";
+    const member = await addMember(a, email);
+    expect((await a.del(`/api/team/${member.membership.id}`)).status).toBe(200);
+    const offers = await Promise.all([
+      a.post("/api/team/invitations", invite(email)),
+      b.post("/api/team/invitations", invite(email)),
+    ]);
+    expect(offers.map(({ status }) => status)).toEqual([201, 201]);
+
+    const replies = await Promise.all(
+      offers.map(({ body }) => {
+        const token = new URL(body.inviteUrl).searchParams.get("token");
+        return call("POST", "/api/auth/accept-invite", { body: { token, password: PASSWORD } });
+      }),
+    );
+    expect(replies.map(({ status }) => status).sort()).toEqual([201, 409]);
+    expect(await db.membership.count({ where: { userId: member.membership.userId } })).toBe(1);
+  });
 });
