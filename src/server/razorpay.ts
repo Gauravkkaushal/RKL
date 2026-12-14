@@ -26,7 +26,8 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
-    console.error("Razorpay error", path, res.status, await res.text());
+    console.error("Razorpay request failed", res.status);
+    void res.body?.cancel().catch(() => {});
     throw new AppError(502, "PAYMENT_GATEWAY_ERROR", "The payment gateway rejected the request. Please try again.");
   }
   return res.json();

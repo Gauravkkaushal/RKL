@@ -65,10 +65,36 @@ export const orgRoute = (permission: Permission, fn: (ctx: OrgContext, req: Next
 export const adminRoute = (fn: (ctx: AdminContext, req: NextRequest, params: Params) => Result) =>
   publicRoute(async (req, params) => fn(await adminContext(token(req)), req, params));
 
+export async function readRawBody(req: NextRequest, maxBytes: number) {
+  const reader = req.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let body = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return body + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        void reader.cancel().catch(() => {});
+        throw new AppError(413, "PAYLOAD_TOO_LARGE", "The request body is too large.");
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function readBody<T extends z.ZodType>(req: NextRequest, schema: T): Promise<z.output<T>> {
-  const json = await req.json().catch(() => {
+  let json: unknown;
+  try {
+    json = JSON.parse(await readRawBody(req, 64 * 1024));
+  } catch (error) {
+    if (error instanceof AppError) throw error;
     throw new AppError(400, "INVALID_JSON", "The request body must be JSON.");
-  });
+  }
   return schema.parse(json);
 }
 

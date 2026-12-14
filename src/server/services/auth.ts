@@ -49,8 +49,12 @@ export async function login({ email, password }: z.output<typeof loginSchema>) {
     await lockUser(tx, user.id);
     const current = await tx.user.findUnique({
       where: { id: user.id },
-      omit: { passwordHash: false },
-      include: { memberships: { where: { status: "ACTIVE" }, take: 1 } },
+      select: {
+        status: true,
+        isPlatformAdmin: true,
+        passwordHash: true,
+        memberships: { where: { status: "ACTIVE" }, take: 1, select: { id: true } },
+      },
     });
     if (
       !current ||
@@ -92,14 +96,15 @@ export async function forgotPassword(email: string) {
 
 /** Sets a new password and signs the user out everywhere. @throws 400 when the link is used or expired. */
 export async function resetPassword({ token, password }: z.output<typeof resetPasswordSchema>) {
+  const tokenHash = sha256(token);
+  const validToken = () => ({ tokenHash, expiresAt: { gt: new Date() }, user: { status: "ACTIVE" as const } });
+  const row = await db.passwordResetToken.findUnique({ where: validToken(), select: { userId: true } });
+  if (!row) throw invalidReset();
   const passwordHash = await hashPassword(password);
   await db.$transaction(async (tx) => {
-    const tokenHash = sha256(token);
-    const row = await tx.passwordResetToken.findUnique({ where: { tokenHash }, select: { userId: true } });
-    if (!row) throw invalidReset();
     await lockUser(tx, row.userId);
     const valid = await tx.passwordResetToken.findUnique({
-      where: { tokenHash, expiresAt: { gt: new Date() }, user: { status: "ACTIVE" } },
+      where: validToken(),
       select: { userId: true },
     });
     if (!valid) throw invalidReset();
@@ -116,7 +121,10 @@ export async function findInvitation(token: string) {
     include: { organization: { select: { name: true, status: true } } },
   });
   if (!invite || invite.organization.status !== "ACTIVE") return null;
-  const account = await db.user.findUnique({ where: { email: invite.email }, omit: { passwordHash: false } });
+  const account = await db.user.findUnique({
+    where: { email: invite.email },
+    select: { id: true, passwordHash: true },
+  });
   return { invite, account };
 }
 
@@ -129,7 +137,7 @@ export async function acceptInvite({ token, password }: z.output<typeof acceptIn
   const currentPasswordRequired = () =>
     new AppError(401, "INVALID_CREDENTIALS", "You already have an account. Enter its current password.");
   if (account && !(await verifyPassword(password, account.passwordHash))) throw currentPasswordRequired();
-  const passwordHash = await hashPassword(password);
+  const passwordHash = account?.passwordHash ?? (await hashPassword(password));
 
   return db.$transaction(async (tx) => {
     const { organizationId, email, name, role } = invite;

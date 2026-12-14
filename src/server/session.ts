@@ -60,7 +60,7 @@ async function requireUser(token: string | undefined) {
  * The trusted tenant context. organizationId and role come from the database row behind the session
  * cookie on every request; nothing in the URL, body or headers can influence them.
  */
-export async function orgContext(token: string | undefined, permission: Permission) {
+const organizationContext = cache(async (token: string | undefined) => {
   const user = await requireUser(token);
   const membership = user.memberships[0];
   if (user.isPlatformAdmin || !membership) throw forbidden("This area is for organization members.", "NOT_A_MEMBER");
@@ -69,13 +69,6 @@ export async function orgContext(token: string | undefined, permission: Permissi
     throw forbidden("Your organization is suspended. Contact support.", "SUSPENDED");
 
   const subscription = await currentSubscription(organization.id);
-  const failure = permissionFailure(role, permission, subscription);
-  if (failure === "FORBIDDEN") throw forbidden();
-  if (failure === "SUBSCRIPTION_INACTIVE")
-    throw new AppError(402, "SUBSCRIPTION_INACTIVE", "Your subscription has expired. Choose a plan to continue.");
-  if (failure === "FEATURE_NOT_IN_PLAN")
-    throw forbidden("Your current plan doesn't include this feature.", "FEATURE_NOT_IN_PLAN");
-
   return {
     userId: user.id,
     userName: user.name,
@@ -85,6 +78,17 @@ export async function orgContext(token: string | undefined, permission: Permissi
     role,
     subscription,
   };
+});
+
+export async function orgContext(token: string | undefined, permission: Permission) {
+  const ctx = await organizationContext(token);
+  const failure = permissionFailure(ctx.role, permission, ctx.subscription);
+  if (failure === "FORBIDDEN") throw forbidden();
+  if (failure === "SUBSCRIPTION_INACTIVE")
+    throw new AppError(402, "SUBSCRIPTION_INACTIVE", "Your subscription has expired. Choose a plan to continue.");
+  if (failure === "FEATURE_NOT_IN_PLAN")
+    throw forbidden("Your current plan doesn't include this feature.", "FEATURE_NOT_IN_PLAN");
+  return ctx;
 }
 export type OrgContext = Awaited<ReturnType<typeof orgContext>>;
 

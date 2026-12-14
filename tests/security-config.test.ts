@@ -33,6 +33,14 @@ test("login honors the account-wide throttle for a request arriving on a trusted
   expect(reply.headers.get("retry-after")).toBeTruthy();
 });
 
+test("the JSON body size limit applies before input validation", async () => {
+  const reply = await call("POST", "/api/auth/login", {
+    body: { email: "member@workspace.test", password: "a".repeat(65 * 1024) },
+  });
+  expect(reply.status).toBe(413);
+  expect(reply.body.error.code).toBe("PAYLOAD_TOO_LARGE");
+});
+
 test("client address selection requires a configured ingress and a single valid IP", () => {
   vi.stubEnv("VERCEL", "0");
   vi.stubEnv("TRUSTED_CLIENT_IP_HEADER", "");

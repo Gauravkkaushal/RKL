@@ -1,6 +1,6 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { Dialog, useAction } from "@/components/dialog";
+import { Dialog } from "@/components/dialog";
 import { Field, Form, SelectField, Submit } from "@/components/form";
 import { useToast } from "@/components/toast";
 import type { TaskStatus } from "@/generated/prisma/enums";
@@ -63,15 +63,24 @@ export function TaskDialog({ people, task }: { people: Person[]; task?: Task }) 
   );
 }
 
-export function TaskStatusSelect({ id, title, status }: { id: string; title: string; status: TaskStatus }) {
-  const { run, pending } = useAction();
+export function TaskStatusSelect({
+  title,
+  status,
+  disabled,
+  onChange,
+}: {
+  title: string;
+  status: TaskStatus;
+  disabled: boolean;
+  onChange: (status: TaskStatus) => void;
+}) {
   return (
     <select
       className="h-8 rounded-lg max-md:h-11 border border-[#8f8f8f] bg-surface px-2"
       aria-label={`Status of ${title}`}
       value={status}
-      disabled={pending}
-      onChange={(e) => run("PATCH", `/api/tasks/${id}`, { status: e.target.value }, "Status updated")}
+      disabled={disabled}
+      onChange={(event) => onChange(event.currentTarget.value as TaskStatus)}
     >
       {Object.entries(TASK_STATUSES).map(([value, label]) => (
         <option key={value} value={value}>

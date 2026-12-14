@@ -16,6 +16,7 @@ const PATHS = {
   plus: "M12 5v14M5 12h14",
   close: "m18 6-12 12M6 6l12 12",
   check: "M20 6 9 17l-5-5",
+  grip: "M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01",
   none: "M6 12h12",
 } as const;
 export type IconName = keyof typeof PATHS;

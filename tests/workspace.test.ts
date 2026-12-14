@@ -28,6 +28,21 @@ test("renaming a task preserves its inactive assignee and explicit unassignment 
   expect(await db.task.findUniqueOrThrow({ where: { id: task.body.id } })).toMatchObject({ assigneeId: null });
 });
 
+test("removing a member during assignment leaves the task unassigned", async () => {
+  const org = await registerOrg("workspace");
+  const { membership } = await addMember(org, "person@workspace.test");
+  const task = await org.post("/api/tasks", { title: "Concurrent assignment" });
+  expect(task.status).toBe(201);
+
+  const [assignment, removal] = await Promise.all([
+    org.patch(`/api/tasks/${task.body.id}`, { assigneeId: membership.userId }),
+    org.del(`/api/team/${membership.id}`),
+  ]);
+  expect([200, 422]).toContain(assignment.status);
+  expect(removal.status).toBe(200);
+  expect(await db.task.findUniqueOrThrow({ where: { id: task.body.id } })).toMatchObject({ assigneeId: null });
+});
+
 test("task pages and dashboard previews keep member scope and stable ordering", async () => {
   const org = await registerOrg("workspace");
   const person = await addMember(org, "person@workspace.test");

@@ -2,7 +2,7 @@ import "server-only";
 import type { z } from "zod";
 import { can } from "@/lib/permissions";
 import type { taskSchema, taskUpdateSchema } from "@/lib/schemas";
-import { db, type Prisma } from "../db";
+import { db, lockOrg, type Prisma, type Tx } from "../db";
 import { AppError, forbidden, notFound } from "../errors";
 import type { OrgContext } from "../session";
 
@@ -30,26 +30,35 @@ export async function listTasks(ctx: OrgContext, paging: { skip: number; take: n
 export const recentOpenTasks = (ctx: OrgContext) =>
   db.task.findMany({ where: { ...visibleTo(ctx), status: { not: "DONE" } }, ...taskList, take: 5 });
 
-async function assertAssignable(ctx: OrgContext, userId: string | null | undefined) {
-  if (!userId) return;
-  const member = await db.membership.findFirst({
-    where: { organizationId: ctx.organizationId, userId, status: "ACTIVE" },
+function writeTask<T>(ctx: OrgContext, userId: string | null | undefined, write: (tx: Tx) => Promise<T>) {
+  if (!userId) return write(db);
+  return db.$transaction(async (tx) => {
+    const { organizationId } = ctx;
+    // Membership changes take the same lock, so the assignee stays valid through the write.
+    await lockOrg(tx, organizationId);
+    const member = await tx.membership.findUnique({
+      where: { organizationId_userId: { organizationId, userId }, status: "ACTIVE" },
+      select: { id: true },
+    });
+    if (!member) throw new AppError(422, "INVALID_ASSIGNEE", "Choose an active member of your team.");
+    return write(tx);
   });
-  if (!member) throw new AppError(422, "INVALID_ASSIGNEE", "Choose an active member of your team.");
 }
 
 /** Adds a task. @throws 422 when the assignee isn't on the team. */
 export async function createTask(ctx: OrgContext, input: z.output<typeof taskSchema>) {
-  await assertAssignable(ctx, input.assigneeId);
-  return db.task.create({ data: { ...input, organizationId: ctx.organizationId } });
+  return writeTask(ctx, input.assigneeId, (tx) =>
+    tx.task.create({ data: { ...input, organizationId: ctx.organizationId } }),
+  );
 }
 
 /** Edits a task. A team member may only change the status of their own. */
 export async function updateTask(ctx: OrgContext, id: string, input: z.output<typeof taskUpdateSchema>) {
   if (!can(ctx.role, "task:manage") && (input.title !== undefined || input.assigneeId !== undefined))
     throw forbidden("You can only change a task's status.");
-  await assertAssignable(ctx, input.assigneeId);
-  const { count } = await db.task.updateMany({ where: { id, ...visibleTo(ctx) }, data: input });
+  const { count } = await writeTask(ctx, input.assigneeId, (tx) =>
+    tx.task.updateMany({ where: { id, ...visibleTo(ctx) }, data: input }),
+  );
   if (!count) throw notFound("Task");
 }
 

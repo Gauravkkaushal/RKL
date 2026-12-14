@@ -232,7 +232,8 @@ model Task {
   /// Composite key: the database itself refuses an assignee from another organization.
   assignee     Membership?  @relation(fields: [organizationId, assigneeId], references: [organizationId, userId], onDelete: NoAction, onUpdate: NoAction)
 
-  @@index([organizationId, assigneeId])
+  @@index([organizationId, createdAt, id])
+  @@index([organizationId, assigneeId, createdAt, id])
 }
 
 model AuditLog {
@@ -246,7 +247,7 @@ model AuditLog {
   organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   actor        User?         @relation(fields: [actorId], references: [id], onDelete: SetNull)
 
-  @@index([organizationId, createdAt])
+  @@index([organizationId, createdAt, id])
   @@index([createdAt])
 }
 

@@ -19,7 +19,10 @@ export async function verifyPassword(password: string, stored: string | undefine
 
 /** Accounts created before the move to Argon2id. */
 function verifyScrypt(password: string, stored: string) {
-  const [salt, key] = stored.split(":").map((part) => Buffer.from(part, "hex")) as [Buffer, Buffer];
+  const [saltHex, keyHex] = stored.split(":");
+  const salt = Buffer.from(saltHex ?? "", "hex");
+  const key = Buffer.from(keyHex ?? "", "hex");
+  if (!salt.length || key.length !== 64) return Promise.resolve(false);
   return new Promise<boolean>((resolve, reject) =>
     scrypt(password, salt, 64, { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }, (err, derived) =>
       err ? reject(err) : resolve(timingSafeEqual(derived, key)),

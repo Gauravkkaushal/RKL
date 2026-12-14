@@ -114,11 +114,15 @@ export async function applyPlan(tx: Tx, organizationId: string, plan: Plan, cycl
 }
 
 /** Seats in use: active members plus invitations that can still be accepted. */
-export async function seatsUsed(organizationId: string, tx: Tx = db) {
-  const members = await tx.membership.count({ where: { organizationId, status: "ACTIVE" } });
-  const invites = await tx.invitation.count({ where: { organizationId, expiresAt: { gt: new Date() } } });
-  return members + invites;
+export async function seatCounts(organizationId: string, tx: Tx = db) {
+  const [members, invites] = await Promise.all([
+    tx.membership.count({ where: { organizationId, status: "ACTIVE" } }),
+    tx.invitation.count({ where: { organizationId, expiresAt: { gt: new Date() } } }),
+  ]);
+  return { members, used: members + invites };
 }
+
+export const seatsUsed = async (organizationId: string, tx?: Tx) => (await seatCounts(organizationId, tx)).used;
 
 // Hold the cap stable while changing the seat count or scheduling a change. A plan edit takes an exclusive row lock.
 export function lockPlanLimits(tx: Tx, planIds: string[]) {
