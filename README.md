@@ -154,11 +154,11 @@ Sessions and the Razorpay calls use Node.js built-ins. They are short, and keepi
 
 ## Deploy (Vercel + Neon)
 
-1. Import the repository in Vercel and add a Neon PostgreSQL database from its Storage tab. This sets `DATABASE_URL`.
-2. Add `APP_URL` (the deployment's https address) and the three `RAZORPAY_*` variables. Set `SMTP_URL` and `MAIL_FROM` to enable password reset and invitation delivery by email. The app won't start without `DATABASE_URL` and `APP_URL`.
-3. Deploy. The build applies migrations by itself.
-4. Set `DATABASE_URL`, `MASTER_ADMIN_EMAIL` and `MASTER_ADMIN_PASSWORD` in your local environment, then run `npm run db:seed`. Keep demo seeding disabled on public deployments.
-5. Check it: `curl -I https://<your-app>/login` should show `content-security-policy`, and `curl https://<your-app>/api/organization` should return 401.
+1. Import the repository in Vercel and connect Neon PostgreSQL from the Vercel Marketplace. Set `DATABASE_URL` to the pooled connection and `DATABASE_URL_UNPOOLED` to the direct connection. Use a separate Neon branch for Preview deployments.
+2. Set `APP_URL` to the public HTTPS address. Configure the three `RAZORPAY_*` variables for test checkout and webhook delivery. Set `SMTP_URL` and `MAIL_FROM` to enable password reset and invitation delivery by email.
+3. Deploy. `vercel.json` runs `npm run vercel-build`, which generates the Prisma client, applies migrations and builds the app.
+4. For a fresh database, run `npm run db:seed` against Neon with `SEED_DEMO_DATA=false`. Supply `MASTER_ADMIN_EMAIL` and `MASTER_ADMIN_PASSWORD` when provisioning a platform admin. Keep credentials in private environment settings.
+5. Verify the public `/login` page and a signed-in workspace backed by Neon. An unauthenticated request to `/api/organization` should return 401. For an existing local instance, keep the PostgreSQL volume until the cloud cutover has been verified.
 
 Rotate any credentials created with an earlier demo default. Organization admins can share the invitation link shown in the app when SMTP is unconfigured.
 
